@@ -1,0 +1,8 @@
+*.o
+*.elf
+*.prx
+*.SFO
+EBOOT.PBP
+prx/usbmidi/exports.c
+build/
+dist/
