@@ -145,6 +145,7 @@
   <slider name="XFADE" channel="0" cc="0x20" />
   <bar name="BAR_XFADE" channel="0" cc="0x20" />
   <encoder name="LIB_MOVE" channel="0" cc="0x22" />
+  <led name="LED_LIB_FOCUS" channel="0" cc="0x4C" min="0x02" max="0x03" sendstatic="true" />
   <encoder name="MASTER0" channel="0" cc="0x28" />
   <button name="MASTER0_RESET" channel="0" note="0x28" />
   <bar name="BAR_MASTER0" channel="0" cc="0x28" />

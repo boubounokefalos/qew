@@ -489,6 +489,17 @@ Qew.library = function(channel, control, value, status, group) {
     var d = Qew.deckOf(status);
     if (d < 0 || value === 0) return;
     var ch = Qew.decks[d];
+    if (Qew.OPENDJ && (control === Qew.LIB_SIDEBAR || control === Qew.LIB_BACK)) {
+        // openDJ only reports focused_widget, writing it moves nothing. Its own
+        // steps: back = tracks -> folders, closes an open folder, else -> the rail
+        script.triggerControl("[Library]", "MoveFocusBackward");
+        return;
+    }
+    if (Qew.OPENDJ && control === Qew.LIB_TRACKS) {
+        // a step right, as the -> key: rail -> folders -> into the folder / its tracks
+        engine.setValue("[Library]", "MoveFocus", 1);
+        return;
+    }
     switch (control) {
     case Qew.LIB_SIDEBAR:
         engine.setValue("[Library]", "focused_widget", Qew.FOCUS_SIDEBAR);

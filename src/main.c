@@ -121,6 +121,15 @@ static int kcall(void *fn, unsigned a1, unsigned a2)
     return (int)a.ret1;
 }
 
+/* a one-shot button: note on, then straight away note off. VirtualDJ (unlike Mixxx)
+ * takes a button with no note off as still held and ignores its next press. */
+static void midi(unsigned status, unsigned d1, unsigned d2);
+static void tap(unsigned status, unsigned note)
+{
+    midi(status, note, 127);
+    midi(0x80 | (status & 0x0F), note, 0);
+}
+
 static UmStatus s_st __attribute__((aligned(64)));
 
 /* one MIDI message (cable 0): status, data 1, data 2 */
@@ -1485,7 +1494,7 @@ int main(int argc, char **argv)
             v.shift = shift;
             if (press & PSP_CTRL_START) {
                 if (!shift) v.page = next_page(v.page);
-                else if (attached) midi(0x90 | ch, P_TEMPO_ZERO, 127);
+                else if (attached) tap(0x90 | ch, P_TEMPO_ZERO);
             }
             int perform = v.page == PAGE_PERFORM, library = v.page == PAGE_LIBRARY, fxp = v.page == PAGE_FX;
             int vinyl = v.page == PAGE_VINYL;
@@ -1508,8 +1517,8 @@ int main(int argc, char **argv)
                     if (press & PSP_CTRL_LEFT) br_back();
                     if ((press & PSP_CTRL_RIGHT) && s_br_n && s_br[s_br_sel].dir) br_ok(ch);
                 } else {
-                    if (attached && (press & PSP_CTRL_LEFT)) midi(0x90 | ch, P_LIB_SIDEBAR, 127);
-                    if (attached && (press & PSP_CTRL_RIGHT)) midi(0x90 | ch, P_LIB_TRACKS, 127);
+                    if (attached && (press & PSP_CTRL_LEFT)) tap(0x90 | ch, P_LIB_SIDEBAR);
+                    if (attached && (press & PSP_CTRL_RIGHT)) tap(0x90 | ch, P_LIB_TRACKS);
                 }
             } else if (fxp && shift && v.fxsel >= FXI_EFF1) {
                 /* SELECT + Up/Down on an effect: load the next / previous effect there */
@@ -1520,16 +1529,16 @@ int main(int argc, char **argv)
                 if (press & PSP_CTRL_UP) v.fxsel = (v.fxsel + FXI_COUNT - 1) % FXI_COUNT;
                 if (press & PSP_CTRL_DOWN) v.fxsel = (v.fxsel + 1) % FXI_COUNT;
             } else if (vinyl) {
-                if (attached && (press & PSP_CTRL_UP)) midi(0x90 | ch, P_JUMP_FWD, 127);
-                if (attached && (press & PSP_CTRL_DOWN)) midi(0x90 | ch, P_JUMP_BACK, 127);
+                if (attached && (press & PSP_CTRL_UP)) tap(0x90 | ch, P_JUMP_FWD);
+                if (attached && (press & PSP_CTRL_DOWN)) tap(0x90 | ch, P_JUMP_BACK);
             } else if (!perform) {
                 if (press & PSP_CTRL_UP) v.sel = (v.sel + NSEL - 1) % NSEL;
                 if (press & PSP_CTRL_DOWN) v.sel = (v.sel + 1) % NSEL;
             } else if (attached) {
-                if (press & PSP_CTRL_UP) midi(0x90 | ch, P_LOOP_DBL, 127);
-                if (press & PSP_CTRL_DOWN) midi(0x90 | ch, P_LOOP_HALF, 127);
-                if (press & PSP_CTRL_LEFT) midi(0x90 | ch, shift ? P_JUMP_BACK : P_LOOP, 127);
-                if (press & PSP_CTRL_RIGHT) midi(0x90 | ch, shift ? P_JUMP_FWD : P_RELOOP, 127);
+                if (press & PSP_CTRL_UP) tap(0x90 | ch, P_LOOP_DBL);
+                if (press & PSP_CTRL_DOWN) tap(0x90 | ch, P_LOOP_HALF);
+                if (press & PSP_CTRL_LEFT) tap(0x90 | ch, shift ? P_JUMP_BACK : P_LOOP);
+                if (press & PSP_CTRL_RIGHT) tap(0x90 | ch, shift ? P_JUMP_FWD : P_RELOOP);
             }
             if (attached) {
                 /* Mixer: play, cue, sync, PFL. Performance: hotcues (SELECT: delete). */
@@ -1548,23 +1557,23 @@ int main(int argc, char **argv)
                             else if (lib[b] == P_EJECT) engine_load(ch, NULL);
                             else if (lib[b] == P_LIB_PREVIEW) br_automix(shift);
                         } else if (library) {
-                            midi(0x90 | ch, lib[b], 127);
+                            tap(0x90 | ch, lib[b]);
                         } else if (fxp) {
                             /* square / circle: FX 1 / 2 on this deck; triangle: next (SELECT:
                              * previous) preset, cross: on/off, both for the chosen unit */
-                            if (face[b] == PSP_CTRL_SQUARE) midi(0x90 | ch, P_FX_DECK, 127);
-                            if (face[b] == PSP_CTRL_CIRCLE) midi(0x90 | ch, P_FX_DECK + 1, 127);
-                            if (face[b] == PSP_CTRL_TRIANGLE) midi(0x90, (shift ? P_FX_PREV : P_FX_NEXT) + fxu, 127);
+                            if (face[b] == PSP_CTRL_SQUARE) tap(0x90 | ch, P_FX_DECK);
+                            if (face[b] == PSP_CTRL_CIRCLE) tap(0x90 | ch, P_FX_DECK + 1);
+                            if (face[b] == PSP_CTRL_TRIANGLE) tap(0x90, (shift ? P_FX_PREV : P_FX_NEXT) + fxu);
                             if (face[b] == PSP_CTRL_CROSS) {
-                                if (shift) midi(0x90, P_FX_ON + fxu, 127);       /* the whole unit */
-                                else if (fxeff >= 0) midi(0x90, P_FX_EFF + fxeff, 127);
+                                if (shift) tap(0x90, P_FX_ON + fxu);       /* the whole unit */
+                                else if (fxeff >= 0) tap(0x90, P_FX_EFF + fxeff);
                             }
                         } else if (perform && shift) {
-                            midi(0x90 | ch, P_HOTCUE_CLR + hotcue[b], 127);
+                            tap(0x90 | ch, P_HOTCUE_CLR + hotcue[b]);
                         } else if (shift) {
                             /* Mixer: SELECT + triangle / circle = sync leader / key lock */
-                            if (face[b] == PSP_CTRL_TRIANGLE) midi(0x90 | ch, P_LEADER, 127);
-                            if (face[b] == PSP_CTRL_CIRCLE) midi(0x90 | ch, P_KEYLOCK, 127);
+                            if (face[b] == PSP_CTRL_TRIANGLE) tap(0x90 | ch, P_LEADER);
+                            if (face[b] == PSP_CTRL_CIRCLE) tap(0x90 | ch, P_KEYLOCK);
                         } else {
                             sent[b] = perform ? P_HOTCUE + hotcue[b] : P_PLAY + b;
                             sent_ch[b] = ch;
@@ -1574,12 +1583,12 @@ int main(int argc, char **argv)
                 }
             }
             if (fxeff >= 0 && shift && (press & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) && attached)
-                midi(0x90, P_FX_ERESET + fxeff, 127); /* SELECT + Left/Right: reset its knob */
+                tap(0x90, P_FX_ERESET + fxeff); /* SELECT + Left/Right: reset its knob */
             int dir = perform || library || vinyl ? 0 : (now & PSP_CTRL_RIGHT) ? 1 : (now & PSP_CTRL_LEFT) ? -1 : 0;
             if (!dir) {
                 repeat = 0;
             } else if (now & PSP_CTRL_SELECT) {
-                if (fxeff < 0 && attached && (press & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT))) midi(0x90 | kst, knum, 127);
+                if (fxeff < 0 && attached && (press & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT))) tap(0x90 | kst, knum);
             } else {
                 /* a step at once, then after 0.25 s one every 2 frames */
                 if (attached && (repeat == 0 || (repeat >= 15 && (repeat & 1) == 0)))

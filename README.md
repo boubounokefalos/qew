@@ -63,8 +63,8 @@ Tried on Windows 11 with Mixxx 2.5.6 (2026-11-26). No driver to install.
 ### openDJ
 
 [openDJ](https://github.com/openwave-studio/opendj) runs Mixxx mappings, so
-Qew uses the same script there with a small switch file. Not tried in openDJ
-yet.
+Qew uses the same script there with a small switch file. Tried on Linux
+with openDJ 0.9.6 (2026-12-04).
 
 openDJ 0.9.6 only reads mappings from its own folder inside the AppImage, so
 on Linux start it with `tools/opendj-qew.sh` (the zip's `openDJ` folder):
@@ -85,13 +85,19 @@ the Library page (square only starts/stops it).
 ### VirtualDJ
 
 A VirtualDJ 8+ device definition and mapping, made from VirtualDJ's controller
-docs. Tried on Windows (2026-12-03).
+docs. Tried on Windows with VirtualDJ 2026 (2026-12-04).
 
 1. Copy `VirtualDJ/Devices/Qew.xml` to `Documents/VirtualDJ/Devices/` and
    `VirtualDJ/Mappers/Qew.xml` to `Documents/VirtualDJ/Mappers/` (or the
-   same folders in VirtualDJ's home folder, if yours is elsewhere).
+   same folders in VirtualDJ's home folder, if yours is elsewhere: recent
+   versions use `%LOCALAPPDATA%\VirtualDJ\`).
 2. Start Qew, plug in the PSP, then start VirtualDJ. It finds the PSP by its
    USB ids and shows it as **QEW** in Settings > Controllers.
+
+On the Library page Left picks the folders and Right the songs; X opens or
+closes a folder, or loads the song onto the deck (the PSP shows OPEN / LOAD).
+A folder with no subfolders doesn't visibly open: its songs are in the song
+list, so press Right.
 
 Differences from Mixxx: the FX page drives each deck's three effect slots
 (FX 1 = deck 1, FX 2 = deck 2); the units' MIX / META knobs and presets do
