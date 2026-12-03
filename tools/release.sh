@@ -1,7 +1,8 @@
 #!/bin/sh
 # dist/Qew-VERSION.zip from a clean build:
-#   PSP/GAME/QEW/EBOOT.PBP, usbmidi.prx, MIXXX/  (copy PSP/ to the stick's root)
-#   Mixxx/                                       (for the PC's controllers folder)
+#   PSP/GAME/QEW/EBOOT.PBP, usbmidi.prx, MIXXX/, OPENDJ/, VIRTUALDJ/
+#                                   (copy PSP/ to the stick's root)
+#   Mixxx/, openDJ/, VirtualDJ/     (for the PC's DJ app)
 #   README.md, LICENSE
 set -e
 cd "$(dirname "$0")/.."
@@ -12,10 +13,18 @@ make -C prx/usbmidi clean >/dev/null
 make >/dev/null
 out=dist/Qew-$v
 rm -rf "$out" "$out.zip"
-mkdir -p "$out/PSP/GAME/QEW/MIXXX" "$out/Mixxx"
-cp EBOOT.PBP usbmidi.prx "$out/PSP/GAME/QEW/"
-cp mixxx/Qew.midi.xml mixxx/Qew-scripts.js "$out/PSP/GAME/QEW/MIXXX/"
-cp mixxx/Qew.midi.xml mixxx/Qew-scripts.js "$out/Mixxx/"
+q=$out/PSP/GAME/QEW
+mkdir -p "$q/MIXXX" "$q/OPENDJ" "$q/VIRTUALDJ/Devices" "$q/VIRTUALDJ/Mappers" \
+    "$out/Mixxx" "$out/openDJ" "$out/VirtualDJ/Devices" "$out/VirtualDJ/Mappers"
+cp EBOOT.PBP usbmidi.prx "$q/"
+for d in "$q/MIXXX" "$out/Mixxx"; do cp mixxx/Qew.midi.xml mixxx/Qew-scripts.js "$d/"; done
+for d in "$q/OPENDJ" "$out/openDJ"; do
+    cp mixxx/Qew-openDJ.midi.xml mixxx/Qew-scripts.js mixxx/Qew-openDJ.js tools/opendj-qew.sh "$d/"
+done
+for d in "$q/VIRTUALDJ" "$out/VirtualDJ"; do
+    cp virtualdj/Devices/Qew.xml "$d/Devices/"
+    cp virtualdj/Mappers/Qew.xml "$d/Mappers/"
+done
 cp README.md LICENSE "$out/"
 python3 -I - "$out" <<'PY'
 import os, sys, zipfile
@@ -28,7 +37,7 @@ with zipfile.ZipFile(out + ".zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) a
             path = os.path.join(root, f)
             info = zipfile.ZipInfo(os.path.relpath(path, base), (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
+            info.external_attr = (0o755 if f.endswith(".sh") else 0o644) << 16
             with open(path, "rb") as fh:
                 z.writestr(info, fh.read())
 PY

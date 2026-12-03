@@ -10,7 +10,7 @@
  *
  * Controls
  *   L / R           work on deck A / deck B
- *   START           switch page: Mixer / Performance / Library / FX
+ *   START           switch page: Mixer / Performance / Library / FX / Vinyl
  *  Mixer page
  *   triangle square circle cross   sync, cue, PFL, play of that deck
  *   Up / Down       choose in the channel strip: gain, high, mid, low, filter, volume;
@@ -36,11 +36,20 @@
  *   Left / Right    turn the knob, or the effect's own knob (SELECT: reset it)
  *   cross           effect: on/off;  SELECT + cross: the whole unit on/off
  *   triangle        that unit's next chain preset (SELECT: previous)
- *  All pages
+ *  Vinyl page (the decks as records; face buttons as on the Mixer page)
+ *   stick round in circles   turn the focused deck's record (clockwise = forward):
+ *                   bend it while it plays, seek while paused
+ *   hold L / R      hand on deck A's / B's record: the stick scratches it;
+ *                   let go and it spins back up      SELECT: 4x faster (seek)
+ *   Left / Right    crossfader cut: only A / only B while held
+ *   Up / Down       beat jump forward / back
+ *  All pages (the stick only on the others)
  *   SELECT + stick up/down   lasting tempo change (faster the further it's pushed)
  *   SELECT + START  tempo back to 0 %
- *   analog stick    left/right: crossfader; up/down: nudge the deck (faster/slower,
- *                   as far as it's pushed; springs back)
+ *   analog stick    left/right: moves the crossfader (stays where it's left; a short
+ *                   stop in the middle); up/down: nudge the deck (faster/slower, as
+ *                   far as it's pushed; springs back)
+ *   SELECT + stick left/right  crossfader back to the middle
  *   HOME            the PSP's own menu (quit from there)
  *
  * Needs ARK (kubridge + systemctrl), like XLT. */
@@ -53,17 +62,24 @@
 #include <systemctrl.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <stdlib.h>
 #include "usbmidi.h"
 #include "proto.h"
 #include "gfx.h"
+#include "engine.h"
 
 PSP_MODULE_INFO("Qew", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(4096);
 
 static volatile int s_quit, s_resumed;
+
+/* Controller: the PSP drives Mixxx over USB. Player: the PSP plays and mixes
+ * MP3s itself (src/engine.c) behind the same pages. Picked after the welcome. */
+enum { MODE_NONE, MODE_CONTROLLER, MODE_PLAYER };
+static int s_mode;
 
 static int exit_cb(int a, int b, void *c)
 {
@@ -110,6 +126,10 @@ static UmStatus s_st __attribute__((aligned(64)));
 /* one MIDI message (cable 0): status, data 1, data 2 */
 static void midi(unsigned status, unsigned d1, unsigned d2)
 {
+    if (s_mode == MODE_PLAYER) {
+        engine_midi(status, d1, d2);
+        return;
+    }
     kcall(s_fn_send, (status >> 4) | status << 8 | d1 << 16 | d2 << 24, 0);
 }
 
@@ -199,6 +219,9 @@ typedef struct {
     int fx[2];         /* effect unit u is on for this deck */
     /* what is drawn: eases towards the values above */
     int tmove;         /* we are changing its tempo (drawn) */
+    int touched;       /* Vinyl page: our hand is on the record */
+    float spin;        /* the record's angle (radians), drawn */
+    float turn_glow;   /* lit while the stick turns it */
     float knob_d[K_COUNT], vu_d, glow[8], pos_d;
 } Deck;
 
@@ -295,6 +318,12 @@ static void animate(void)
         for (int n = 0; n < 4; n++) d->hc_glow[n] = ease(d->hc_glow[n], d->hc[n] == 2, 0.3f);
         float p = d->pos / 16383.0f;
         d->pos_d = fabsf(p - d->pos_d) > 0.05f ? p : ease(d->pos_d, p, 0.3f);
+        /* 33 1/3 rpm at the deck's tempo, unless our hand holds it */
+        if (d->lit[P_PLAY] && d->dur > 0 && !d->touched)
+            d->spin += 2 * (float)M_PI * (100.0f / 3 / 60) / 60 * (1 + d->tempo / 10000.0f);
+        if (d->spin > 2 * (float)M_PI) d->spin -= 2 * (float)M_PI;
+        if (d->spin < 0) d->spin += 2 * (float)M_PI;
+        d->turn_glow = ease(d->turn_glow, 0, 0.15f);
     }
     s_xfade_d = ease(s_xfade_d, s_xfade, 0.45f);
     s_preview_d = ease(s_preview_d, s_preview, 0.3f);
@@ -328,10 +357,17 @@ static const char *MASTER_NAME[M_COUNT] = {"CUE MIX", "PHONES", "MAIN"};
  * since the cable came back (Mixxx 2.5 can't pick the PSP up again: restart it) */
 enum { CONN_NONE, CONN_USB, CONN_MIXXX, CONN_NOANSWER, CONN_LOST };
 
-enum { PAGE_MIXER, PAGE_PERFORM, PAGE_LIBRARY, PAGE_FX, PAGE_COUNT };
+enum { PAGE_MIXER, PAGE_PERFORM, PAGE_LIBRARY, PAGE_FX, PAGE_VINYL, PAGE_COUNT };
 /* what the FX page's cursor can be on, per unit */
 enum { FXI_MIX, FXI_META, FXI_EFF1, FXI_EFF2, FXI_EFF3, FXI_COUNT };
-static const char *PAGE_NAME[PAGE_COUNT] = {"MIXER", "PERFORM", "LIBRARY", "FX"};
+static const char *PAGE_NAME[PAGE_COUNT] = {"MIXER", "PERFORM", "LIBRARY", "FX", "VINYL"};
+/* Player mode has the Mixer and the Library (the others need Mixxx for now) */
+static int page_on(int p) { (void)p; return 1; }
+static int next_page(int p)
+{
+    do p = (p + 1) % PAGE_COUNT; while (!page_on(p));
+    return p;
+}
 #define FOCUS_SIDEBAR 2
 #define FOCUS_TRACKS 3
 
@@ -345,6 +381,23 @@ static u32 ink_on(u32 c)
 {
     float l = 0.30f * (c & 0xFF) + 0.59f * ((c >> 8) & 0xFF) + 0.11f * ((c >> 16) & 0xFF);
     return l > 120 ? C_BG0 : C_FG0;
+}
+
+/* s cut to fit w (with "..."), into t */
+static const char *fit(int font, const char *s, float w, char *t, int n)
+{
+    snprintf(t, n, "%s", s);
+    if (gfx_text_width(font, t) <= w) return t;
+    for (int len = (int)strlen(t); len > 0; len--) {
+        t[len] = 0;
+        char tmp[160];
+        snprintf(tmp, sizeof(tmp), "%s...", t);
+        if (gfx_text_width(font, tmp) <= w) {
+            snprintf(t, n, "%s", tmp);
+            return t;
+        }
+    }
+    return t;
 }
 
 /* a length in beats x 32: "4", "1/4", "3/32" */
@@ -362,6 +415,8 @@ typedef struct {
     int fxsel;      /* FX page: item (FXI_*) in the unit of the focused deck's side */
     int focus, sel; /* deck 0/1; index into STRIP */
     int conn;
+    const char *conn_text; /* instead of the connection's (Player mode) */
+    int cut;        /* Vinyl page: crossfader cut held, -1 A only, 1 B only */
     int battery, charging;
     int frame;
     const char *err;
@@ -379,23 +434,30 @@ static void top_bar(const View *v)
         gfx_text(FONT_TINY, tx + 2, 13, "with SELECT: tempo to 0 %", C_FG2, AL_LEFT, AL_MIDDLE);
         tx = -1;
     }
+    /* connection pill */
+    /* any DJ app (Mixxx, openDJ, VirtualDJ): the PSP can't tell which answered */
+    static const char *const conn_text[] = {"Connect USB", "Waiting for DJ app", "Connected",
+                                            "Start your DJ app", "Restart DJ app"};
+    const char *what = v->conn_text ? v->conn_text : conn_text[v->conn];
+    u32 dot = v->conn == CONN_MIXXX || v->conn_text ? C_DECK[0] : v->conn == CONN_LOST ? C_HOT
+            : v->conn >= CONN_USB ? C_WAIT : C_FG4;
+    if (v->err) { what = "Error"; dot = C_HOT; }
+    /* the page tabs always (on the left); the pill gets the room left, its text
+     * cut to fit (right, next to the battery) */
     float tw[PAGE_COUNT], all = 0;
-    for (int p = 0; p < PAGE_COUNT; p++) all += tw[p] = gfx_text_width(FONT_TINY, PAGE_NAME[p]) + 14;
+    for (int p = 0; p < PAGE_COUNT; p++) all += tw[p] = page_on(p) ? gfx_text_width(FONT_TINY, PAGE_NAME[p]) + 14 : 0;
+    float room = 438 - (tx >= 0 ? tx + all + 6 : 52) - 26;
+    char cut[96];
+    what = fit(FONT_SMALL, what, room, cut, sizeof(cut));
+    float w = gfx_text_width(FONT_SMALL, what) + 26;
+    float x = 438 - w;
     if (tx >= 0) gfx_rrect(tx, 6, all, 14, 7, C_BG1);
     for (int p = 0; p < PAGE_COUNT && tx >= 0; p++) {
+        if (!page_on(p)) continue;
         if (p == v->page) gfx_rrect(tx, 6, tw[p], 14, 7, C_BG3);
         gfx_text(FONT_TINY, tx + tw[p] / 2, 13, PAGE_NAME[p], p == v->page ? C_FG0 : C_FG4, AL_CENTER, AL_MIDDLE);
         tx += tw[p];
     }
-    /* connection pill */
-    static const char *const conn_text[] = {"Connect USB", "Waiting for Mixxx", "Mixxx",
-                                            "Start or restart Mixxx", "Restart Mixxx to reconnect"};
-    const char *what = conn_text[v->conn];
-    u32 dot = v->conn == CONN_MIXXX ? C_DECK[0] : v->conn == CONN_LOST ? C_HOT
-            : v->conn >= CONN_USB ? C_WAIT : C_FG4;
-    if (v->err) { what = "Error"; dot = C_HOT; }
-    float w = gfx_text_width(FONT_SMALL, what) + 26;
-    float x = 438 - w; /* right, next to the battery: the page tabs are on the left */
     gfx_rrect(x, 6, w, 14, 7, C_BG2);
     gfx_disc(x + 10, 13, 2.5f, dot);
     gfx_text(FONT_SMALL, x + 16, 13, what, C_FG2, AL_LEFT, AL_MIDDLE);
@@ -431,8 +493,28 @@ static void deck_card(int i, const View *v)
     float bg = d->glow[P_BEAT];
     if (bg > 0.02f) gfx_disc(x + w - 17, y + 16.5f, 7, ALPHA(color_mix(C_BG1, col, 0.5f), (int)(255 * bg)));
     gfx_disc(x + w - 17, y + 16.5f, 4, color_mix(C_BG3, col, bg));
-    /* BPM */
     char t[24];
+    int est = s_mode == MODE_PLAYER ? engine_state(i) : -1;
+    if (s_mode == MODE_PLAYER) {
+        /* Player mode: the track's name (no BPM yet), and the tempo under it */
+        char name[100];
+        const char *title = engine_title(i);
+        u32 tc = est == ENG_READY ? C_FG0 : C_FG4;
+        if (est == ENG_EMPTY) title = "Load from LIBRARY";
+        else if (est == ENG_FAILED) title = "Can't play this file";
+        else if (est == ENG_LOADING) title = "Loading...";
+        else if (est == ENG_ANALYSING) title = "Finding the BPM...";
+        gfx_text(FONT_BOLD, x + 10, y + 36, fit(FONT_BOLD, title, w - 20, name, sizeof(name)), tc, AL_LEFT, AL_MIDDLE);
+        /* the BPM (with the tempo), then the tempo */
+        if (d->bpm10 > 0) snprintf(t, sizeof(t), "%d.%d", d->bpm10 / 10, d->bpm10 % 10);
+        else strcpy(t, "--.-");
+        float tx2 = gfx_text(FONT_BOLD, x + 10, y + 51, t, d->bpm10 > 0 ? C_FG0 : C_FG4, AL_LEFT, AL_MIDDLE);
+        tx2 = gfx_text(FONT_TINY, tx2 + 3, y + 52, "BPM", C_FG4, AL_LEFT, AL_MIDDLE);
+        int tp = d->tempo < 0 ? -d->tempo : d->tempo;
+        snprintf(t, sizeof(t), "%s%d.%02d%%", d->tempo < 0 ? "-" : d->tempo > 0 ? "+" : "", tp / 100, tp % 100);
+        gfx_text(FONT_SMALL, tx2 + 8, y + 51, t, d->nudge || d->tmove ? col : d->tempo ? C_FG2 : C_FG4, AL_LEFT, AL_MIDDLE);
+    } else {
+    /* BPM */
     if (d->bpm10 > 0) snprintf(t, sizeof(t), "%d.%d", d->bpm10 / 10, d->bpm10 % 10);
     else strcpy(t, "--.-");
     float ex = gfx_text(FONT_BPM, x + 10, y + 30, t, d->bpm10 > 0 ? C_FG0 : C_FG4, AL_LEFT, AL_TOP);
@@ -441,6 +523,7 @@ static void deck_card(int i, const View *v)
     int tp = d->tempo < 0 ? -d->tempo : d->tempo;
     snprintf(t, sizeof(t), "%s%d.%02d%%", d->tempo < 0 ? "-" : d->tempo > 0 ? "+" : "", tp / 100, tp % 100);
     gfx_text(FONT_SMALL, ex + 4, y + 35, t, d->nudge || d->tmove ? col : d->tempo ? C_FG2 : C_FG4, AL_LEFT, AL_BASELINE);
+    }
     /* position and time left */
     gfx_rrect(x + 10, y + 62, w - 20, 4, 2, C_BG3);
     if (d->dur > 0 && d->pos_d > 0.005f) gfx_rrect(x + 10, y + 62, (w - 20) * d->pos_d, 4, 2, col);
@@ -448,7 +531,7 @@ static void deck_card(int i, const View *v)
         if (d->hc[n] && d->dur > 0)
             gfx_rect(x + 10 + (w - 21) * d->hc_pos[n] / 16383.0f, y + 59, 1.5f, 10, d->hc_col[n] ? d->hc_col[n] : C_FG0);
     /* under it: the state, and the time left */
-    const char *state = d->dur <= 0 ? "NO TRACK" : d->lit[P_PLAY] ? "PLAYING" : "PAUSED";
+    const char *state = est == ENG_LOADING || est == ENG_ANALYSING ? "LOADING" : d->dur <= 0 ? "NO TRACK" : d->lit[P_PLAY] ? "PLAYING" : "PAUSED";
     gfx_text(FONT_TINY, x + 10, y + 75, state, d->lit[P_PLAY] ? col : C_FG4, AL_LEFT, AL_MIDDLE);
     if (d->dur > 0) {
         int left = (int)(d->dur * (1.0f - d->pos / 16383.0f) + 0.5f);
@@ -502,8 +585,10 @@ static void deck_card(int i, const View *v)
             {ICON_TRIANGLE, 0, -25}, {ICON_SQUARE, -31, 0}, {ICON_CIRCLE, 31, 0}, {ICON_CROSS, 0, 25},
         };
         const char *name[4] = {"EJECT", "LISTEN", "BACK", s_lib_focus == FOCUS_TRACKS ? "LOAD" : "OPEN"};
+        int am = s_mode == MODE_PLAYER && engine_automix_on();
+        if (s_mode == MODE_PLAYER) name[1] = am ? "STOP" : v->shift ? "SHUFFLE" : "AUTOMIX";
         for (int b = 0; b < 4; b++) {
-            float g = b == 1 ? s_preview_d : b == 3 && focus && s_lib_focus == FOCUS_TRACKS ? 0.35f : 0;
+            float g = b == 1 ? (s_mode == MODE_PLAYER ? (float)am : s_preview_d) : b == 3 && focus && s_lib_focus == FOCUS_TRACKS ? 0.35f : 0;
             float bx = cx + L[b].dx, by = cy + L[b].dy;
             gfx_disc(bx, by, 17, color_mix(C_BG2, col, g));
             gfx_icon(L[b].icon, bx, by - 4, 12, color_mix(C_FG2, C_BG0, g > 0.5f ? g : 0));
@@ -611,11 +696,13 @@ static void fx_panel(int u, const View *v)
         gfx_disc(sx, sy, 8, st == 2 ? ucol : st ? C_BG3 : C_BG2);
         snprintf(t, sizeof(t), "%d", sl + 1);
         gfx_text(FONT_SMALL, sx, sy, t, st == 2 ? C_BG0 : st ? C_FG2 : C_FG4, AL_CENTER, AL_MIDDLE);
-        gfx_text(FONT_TINY, sx, sy + 19, st == 2 ? "ON" : st ? "OFF" : "---", st == 2 ? ucol : C_FG4,
-                 AL_CENTER, AL_MIDDLE);
+        /* Player: what it is (on or off shows in its fill); Mixxx doesn't tell us names */
+        const char *lab = s_mode == MODE_PLAYER ? engine_fx_name(u, sl, 1) : st == 2 ? "ON" : st ? "OFF" : "---";
+        gfx_text(FONT_TINY, sx, sy + 19, lab, st == 2 ? ucol : here ? C_FG0 : C_FG4, AL_CENTER, AL_MIDDLE);
     }
     /* the chain preset, or a warning when the unit itself is off */
     if (!s_fx_on[u]) strcpy(t, "UNIT OFF: SEL + X");
+    else if (s_mode == MODE_PLAYER && mine && v->fxsel >= FXI_EFF1) snprintf(t, sizeof(t), "%s", engine_fx_name(u, v->fxsel - FXI_EFF1, 0));
     else if (s_fx_preset[u] > 0) snprintf(t, sizeof(t), "PRESET %d", s_fx_preset[u]);
     else strcpy(t, "CUSTOM");
     gfx_text(FONT_TINY, cx, y + 184, t, s_fx_on[u] ? C_FG4 : C_HOT, AL_CENTER, AL_MIDDLE);
@@ -686,6 +773,224 @@ static void loop_panel(int i, const View *v)
     gfx_text(FONT_TINY, cx, y + 183, j, C_FG4, AL_CENTER, AL_MIDDLE);
 }
 
+/* the Vinyl page's middle: deck i's record, turning at 33 1/3 rpm while it plays
+ * and following the stick while it's turned or held */
+static void turntable(int i, const View *v)
+{
+    Deck *d = &s_deck[i];
+    u32 col = C_DECK[i];
+    int focus = v->focus == i;
+    float x = 148 + i * 94, y = 28, w = 90, h = 192, cx = x + w / 2, cy = y + 78;
+    if (focus) {
+        gfx_rrect(x, y, w, h, 12, color_mix(col, C_BG1, 0.35f));
+        gfx_rrect(x + 1, y + 1, w - 2, h - 2, 11, color_mix(C_BG1, col, 0.06f));
+    } else {
+        gfx_rrect(x, y, w, h, 12, C_BG1);
+    }
+    gfx_text(FONT_BOLD, cx, y + 12, i ? "B" : "A", col, AL_CENTER, AL_MIDDLE);
+    /* the platter, then the record: grooves as rings, the label in the deck's colour */
+    if (d->touched) gfx_disc(cx, cy, 44, ALPHA(col, 110));
+    else if (d->turn_glow > 0.02f) gfx_disc(cx, cy, 44, ALPHA(col, (int)(90 * d->turn_glow)));
+    gfx_disc(cx, cy, 42, C_BG3);
+    gfx_disc(cx, cy, 40, RGB(0x0B0E10));
+    for (int g = 0; g < 5; g++)
+        gfx_disc(cx, cy, 37 - g * 4.5f, g & 1 ? RGB(0x0B0E10) : RGB(0x161B1F));
+    /* a sheen across the grooves and a mark on the label: they show it turning */
+    float a = d->spin, ca = cosf(a), sa = sinf(a);
+    for (int j = 0; j < 9; j++) {
+        float r = 16 + j * 2.7f;
+        gfx_disc(cx + r * ca, cy + r * sa, 1.3f, ALPHA(C_FG2, 150 - j * 10));
+        gfx_disc(cx - r * ca, cy - r * sa, 0.9f, ALPHA(C_FG4, 90));
+    }
+    gfx_disc(cx, cy, 13, d->dur > 0 ? col : C_BG3);
+    gfx_disc(cx + 8 * ca, cy + 8 * sa, 2.6f, d->dur > 0 ? C_BG0 : C_FG4);
+    gfx_disc(cx, cy, 2, C_FG0);
+    /* where the hand is */
+    const char *st = d->touched ? "SCRATCH" : d->turn_glow > 0.3f ? (d->lit[P_PLAY] ? "BEND" : "SEEK")
+                   : d->lit[P_PLAY] ? "33 1/3" : "STOPPED";
+    float pw = gfx_text_width(FONT_TINY, st) + 16;
+    gfx_rrect(cx - pw / 2, y + 128, pw, 14, 7, d->touched ? col : C_BG2);
+    gfx_text(FONT_TINY, cx, y + 135, st, d->touched ? C_BG0 : d->turn_glow > 0.3f ? col : C_FG4, AL_CENTER, AL_MIDDLE);
+    char t[20];
+    snprintf(t, sizeof(t), "HOLD %s", i ? "R" : "L");
+    gfx_text(FONT_TINY, cx, y + 156, t, focus ? C_FG2 : C_FG4, AL_CENTER, AL_MIDDLE);
+    gfx_text(FONT_TINY, cx, y + 167, "TO SCRATCH", focus ? C_FG2 : C_FG4, AL_CENTER, AL_MIDDLE);
+    /* the crossfader cut on this side */
+    int cut = v->cut == (i ? 1 : -1);
+    gfx_rrect(cx - 26, y + 178, 52, 11, 5.5f, cut ? col : C_BG2);
+    gfx_text(FONT_TINY, cx, y + 183.5f, i ? "CUT B" : "CUT A", cut ? C_BG0 : C_FG4, AL_CENTER, AL_MIDDLE);
+}
+
+/* ------------------------------------------- Player mode: the music folder */
+
+/* ms0:/MUSIC's folders and MP3s, one folder at a time: folders first, then by name */
+#define MUSIC_ROOT "ms0:/MUSIC"
+#define BR_MAX 512
+typedef struct { char name[128]; int dir; } BrEntry;
+static BrEntry s_br[BR_MAX];
+static int s_br_n, s_br_sel, s_br_top;
+static char s_br_dir[512] = MUSIC_ROOT;
+static const char *s_br_note; /* instead of the list: why it's empty */
+
+static int br_cmp(const void *a, const void *b)
+{
+    const BrEntry *x = a, *y = b;
+    if (x->dir != y->dir) return y->dir - x->dir;
+    return strcasecmp(x->name, y->name);
+}
+
+static int is_mp3(const char *n)
+{
+    size_t l = strlen(n);
+    return l > 4 && !strcasecmp(n + l - 4, ".mp3");
+}
+
+static void br_read(const char *select)
+{
+    s_br_n = s_br_sel = s_br_top = 0;
+    s_br_note = NULL;
+    SceUID dd = sceIoDopen(s_br_dir);
+    if (dd < 0) {
+        s_br_note = "Put MP3s in the MUSIC folder";
+        return;
+    }
+    SceIoDirent e;
+    memset(&e, 0, sizeof(e));
+    while (s_br_n < BR_MAX && sceIoDread(dd, &e) > 0) {
+        int dir = FIO_S_ISDIR(e.d_stat.st_mode);
+        if (e.d_name[0] == '.' || (!dir && !is_mp3(e.d_name))) continue;
+        snprintf(s_br[s_br_n].name, sizeof(s_br[0].name), "%s", e.d_name);
+        s_br[s_br_n++].dir = dir;
+        memset(&e, 0, sizeof(e));
+    }
+    sceIoDclose(dd);
+    qsort(s_br, s_br_n, sizeof(s_br[0]), br_cmp);
+    if (!s_br_n) s_br_note = "No MP3s in this folder";
+    for (int i = 0; select && i < s_br_n; i++)
+        if (!strcmp(s_br[i].name, select)) s_br_sel = i;
+}
+
+static void br_focus(void) /* the cross button's word: OPEN on a folder, LOAD on a track */
+{
+    s_lib_focus = s_br_n && s_br[s_br_sel].dir ? FOCUS_SIDEBAR : FOCUS_TRACKS;
+}
+
+static void br_move(int by)
+{
+    if (!s_br_n) return;
+    s_br_sel += by;
+    if (s_br_sel < 0) s_br_sel = 0;
+    if (s_br_sel >= s_br_n) s_br_sel = s_br_n - 1;
+    br_focus();
+}
+
+static void br_back(void)
+{
+    if (!strcmp(s_br_dir, MUSIC_ROOT)) return;
+    char *sl = strrchr(s_br_dir, '/');
+    if (!sl) return;
+    char was[128];
+    snprintf(was, sizeof(was), "%s", sl + 1);
+    *sl = 0;
+    br_read(was);
+    br_focus();
+}
+
+/* cross: a folder opens, a track loads onto deck d */
+static void br_ok(int d)
+{
+    if (!s_br_n) return;
+    BrEntry *e = &s_br[s_br_sel];
+    size_t l = strlen(s_br_dir);
+    if (e->dir) {
+        if (l + 1 + strlen(e->name) >= sizeof(s_br_dir)) return;
+        s_br_dir[l] = '/';
+        strcpy(s_br_dir + l + 1, e->name);
+        br_read(NULL);
+        br_focus();
+        return;
+    }
+    char path[700];
+    snprintf(path, sizeof(path), "%s/%s", s_br_dir, e->name);
+    engine_load(d, path);
+}
+
+/* Library page, square: Automix from the selected track, through the rest of the
+ * folder in order (SELECT: the whole folder shuffled, the selected one first);
+ * again: off */
+static void br_automix(int shuffle)
+{
+    if (engine_automix_on()) {
+        engine_automix(NULL, 0, 0);
+        return;
+    }
+    if (!s_br_n || s_br[s_br_sel].dir) return;
+    static char paths[BR_MAX][700];
+    static const char *list[BR_MAX];
+    int n = 0;
+    for (int k = 0; k < s_br_n; k++) {
+        int i = (s_br_sel + k) % s_br_n;
+        if (s_br[i].dir || (!shuffle && i < s_br_sel)) continue;
+        snprintf(paths[n], sizeof(paths[n]), "%s/%s", s_br_dir, s_br[i].name);
+        list[n] = paths[n];
+        n++;
+    }
+    engine_automix(list, n, shuffle);
+}
+
+/* ASCII only (the font's): a UTF-8 letter shows as "?" */
+static void ascii(char *t, int n, const char *s)
+{
+    int o = 0;
+    for (; *s && o < n - 1; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 0x80 && c < 0xC0) continue;
+        t[o++] = c >= 32 && c < 127 ? (char)c : '?';
+    }
+    t[o] = 0;
+}
+
+#define BR_ROWS 10
+static void browser_panel(const View *v)
+{
+    float x = 148, y = 28, w = 184, h = 192;
+    u32 col = C_DECK[v->focus];
+    gfx_rrect(x, y, w, h, 12, C_BG1);
+    /* the folder's name, from MUSIC down */
+    char t[160], u[160];
+    const char *here = strcmp(s_br_dir, MUSIC_ROOT) ? strrchr(s_br_dir, '/') + 1 : "MUSIC";
+    ascii(u, sizeof(u), here);
+    gfx_text(FONT_BOLD, x + 12, y + 13, fit(FONT_BOLD, u, w - 60, t, sizeof(t)), C_FG0, AL_LEFT, AL_MIDDLE);
+    if (s_br_n) {
+        snprintf(t, sizeof(t), "%d/%d", s_br_sel + 1, s_br_n);
+        gfx_text(FONT_TINY, x + w - 12, y + 13, t, C_FG4, AL_RIGHT, AL_MIDDLE);
+    }
+    if (s_br_note) {
+        gfx_text(FONT_SMALL, x + w / 2, y + h / 2, s_br_note, C_FG4, AL_CENTER, AL_MIDDLE);
+        return;
+    }
+    if (s_br_sel < s_br_top) s_br_top = s_br_sel;
+    if (s_br_sel >= s_br_top + BR_ROWS) s_br_top = s_br_sel - BR_ROWS + 1;
+    for (int r = 0; r < BR_ROWS && s_br_top + r < s_br_n; r++) {
+        int i = s_br_top + r, on = i == s_br_sel;
+        BrEntry *e = &s_br[i];
+        float ry = y + 28 + r * 16;
+        if (on) gfx_rrect(x + 6, ry, w - 12, 15, 7.5f, col);
+        u32 ink = on ? C_BG0 : e->dir ? C_FG0 : C_FG2;
+        ascii(u, sizeof(u), e->name);
+        if (!e->dir && strlen(u) > 4) u[strlen(u) - 4] = 0; /* no ".mp3" */
+        float tx = x + 14;
+        if (e->dir) {
+            gfx_icon(ICON_RIGHT, x + 15, ry + 7.5f, 8, on ? C_BG0 : col);
+            tx = x + 23;
+        }
+        gfx_text(FONT_SMALL, tx, ry + 7.5f, fit(FONT_SMALL, u, x + w - 14 - tx, t, sizeof(t)), ink, AL_LEFT, AL_MIDDLE);
+    }
+    /* more above / below */
+    if (s_br_top > 0) gfx_icon(ICON_UP, x + w - 12, y + 24, 7, C_FG4);
+    if (s_br_top + BR_ROWS < s_br_n) gfx_icon(ICON_DOWN, x + w - 12, y + h - 4, 7, C_FG4);
+}
+
 /* the Library page's middle (both strips' room): where the focus is in Mixxx's
  * library, and the D-pad that moves it. The names are only on the PC. */
 static void library_panel(const View *v)
@@ -721,7 +1026,7 @@ static void library_panel(const View *v)
     float bw = gfx_text_width(FONT_TINY, pv) + 20;
     gfx_rrect(cx - bw / 2, y + 150, bw, 14, 7, color_mix(C_BG2, col, s_preview_d));
     gfx_text(FONT_TINY, cx, y + 157, pv, s_preview_d > 0.5f ? C_BG0 : C_FG4, AL_CENTER, AL_MIDDLE);
-    gfx_text(FONT_TINY, cx, y + 180, "Track names are on Mixxx's screen", C_FG4, AL_CENTER, AL_MIDDLE);
+    gfx_text(FONT_TINY, cx, y + 180, "Track names are on the DJ app's screen", C_FG4, AL_CENTER, AL_MIDDLE);
 }
 
 /* the shared knobs, under the crossfader (Mixer page): headphones' cue/main
@@ -760,7 +1065,7 @@ static void crossfader(void)
 }
 
 /* a hint: badges (an icon or a word) then a label; returns the x after it */
-enum { H_END = -1, H_UD = -2, H_LR = -3, H_STICK_LR = -4, H_STICK_UD = -5 };
+enum { H_END = -1, H_UD = -2, H_LR = -3, H_STICK_LR = -4, H_STICK_UD = -5, H_STICK_ROUND = -6 };
 static float hint(float x, float y, const int *badges, const char *const *words, const char *label)
 {
     for (int i = 0; badges[i] != H_END; i++) {
@@ -776,6 +1081,12 @@ static float hint(float x, float y, const int *badges, const char *const *words,
             gfx_disc(x + 9.5f, y, 3, C_FG2);
             gfx_icon(ICON_LEFT, x + 3.5f, y, 6, C_FG2);
             gfx_icon(ICON_RIGHT, x + 15.5f, y, 6, C_FG2);
+        } else if (badges[i] == H_STICK_ROUND) {
+            for (int j = 0; j < 10; j++) {
+                float a = j * 2 * (float)M_PI / 10;
+                gfx_disc(x + 9.5f + 6 * cosf(a), y + 4.2f * sinf(a), j < 7 ? 0.8f : 0.5f, C_FG2);
+            }
+            gfx_disc(x + 9.5f, y, 2.2f, C_FG2);
         } else if (badges[i] == H_STICK_UD) {
             gfx_disc(x + 9.5f, y, 3, C_FG2);
             gfx_icon(ICON_UP, x + 9.5f, y - 4.5f, 5, C_FG2);
@@ -793,12 +1104,16 @@ static void hints(const View *v)
     static const char *const none[] = {0, 0}, *const sel[] = {"SEL", 0}, *const home[] = {"HOME"};
     if (v->page == PAGE_LIBRARY) {
         float x = hint(10, 236, (const int[]){H_UD, H_END}, none, "move");
-        hint(x, 236, (const int[]){H_LR, H_END}, none, "panel");
+        hint(x, 236, (const int[]){H_LR, H_END}, none, s_mode == MODE_PLAYER ? "folder" : "panel");
         hint(10, 254, (const int[]){0, H_UD, H_END}, sel, "10 rows");
     } else if (v->page == PAGE_PERFORM) {
         float x = hint(10, 236, (const int[]){H_LR, H_END}, none, "loop");
         hint(x, 236, (const int[]){H_UD, H_END}, none, "length");
         hint(10, 254, (const int[]){0, H_LR, H_END}, sel, "beat jump");
+    } else if (v->page == PAGE_VINYL) {
+        float x = hint(10, 236, (const int[]){H_LR, H_END}, none, "x-fader cut");
+        hint(10, 254, (const int[]){H_UD, H_END}, none, "beat jump");
+        (void)x;
     } else if (v->page == PAGE_FX) {
         float x = hint(10, 236, (const int[]){H_UD, H_END}, none, "choose");
         hint(x, 236, (const int[]){H_LR, H_END}, none, "change");
@@ -810,12 +1125,19 @@ static void hints(const View *v)
         hint(10, 254, (const int[]){0, H_LR, H_END}, sel, "reset");
     }
     (void)home; /* HOME is the PSP's own: no room left for its hint */
+    if (v->page == PAGE_VINYL) {
+        static const char *const lr[] = {"L/R", 0};
+        float x = hint(342, 236, (const int[]){H_STICK_ROUND, H_END}, none, "turn");
+        hint(x, 236, (const int[]){0, H_END}, lr, "grab");
+        hint(342, 254, (const int[]){0, H_STICK_ROUND, H_END}, sel, "fast");
+        return;
+    }
     float x = hint(342, 236, (const int[]){H_STICK_LR, H_END}, none, "x-fader");
     hint(x, 236, (const int[]){H_STICK_UD, H_END}, none, "nudge");
     hint(342, 254, (const int[]){0, H_STICK_UD, H_END}, sel, "tempo");
 }
 
-static void draw(const View *v)
+static void draw(const View *v, float dark)
 {
     gfx_begin(C_BG0);
     gfx_hgradient(0, 0, 170, SCREEN_H, color_mix(C_BG0, C_DECK[0], 0.07f), C_BG0);
@@ -823,9 +1145,11 @@ static void draw(const View *v)
     top_bar(v);
     deck_card(0, v);
     deck_card(1, v);
-    if (v->page == PAGE_LIBRARY) library_panel(v);
+    if (v->page == PAGE_LIBRARY && s_mode == MODE_PLAYER) browser_panel(v);
+    else if (v->page == PAGE_LIBRARY) library_panel(v);
     else for (int i = 0; i < 2; i++) {
         if (v->page == PAGE_PERFORM) loop_panel(i, v);
+        else if (v->page == PAGE_VINYL) turntable(i, v);
         else if (v->page == PAGE_FX) fx_panel(i, v);
         else channel_strip(i, v);
     }
@@ -837,9 +1161,179 @@ static void draw(const View *v)
         gfx_rrect(40, 96, 400, 80, 14, C_BG1);
         gfx_text(FONT_TITLE, 240, 116, "Qew couldn't start", C_HOT, AL_CENTER, AL_MIDDLE);
         gfx_text(FONT_SMALL, 240, 136, v->err, C_FG2, AL_CENTER, AL_MIDDLE);
-        gfx_text(FONT_SMALL, 240, 154, "It needs ARK. Press X to quit.", C_FG4, AL_CENTER, AL_MIDDLE);
+        gfx_text(FONT_SMALL, 240, 154, s_mode == MODE_PLAYER ? "Press X to quit." : "It needs ARK. Press X to quit.", C_FG4, AL_CENTER, AL_MIDDLE);
     }
+    if (dark > 0) gfx_rect(0, 0, SCREEN_W, SCREEN_H, ALPHA(C_BG0, (int)(255 * dark)));
     gfx_end();
+}
+
+/* ---------------------------------------------------------- the welcome */
+
+/* Qew's XMB icon coming to life: the record spins up, the arm drops on it, a beat
+ * pulses out and the name comes in; then it fades into the app. Any button skips. */
+#define INTRO_FRAMES 150 /* 2.5 s: the welcome to 1.9 s, dark to 2.2 s, the app in by 2.5 s */
+#define INTRO_OUT 114
+#define INTRO_DARK 132
+
+static float clamp01(float t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
+static float ease_out(float t) { t = clamp01(t); return 1 - (1 - t) * (1 - t) * (1 - t); }
+static float ease_inout(float t) { t = clamp01(t); return t < 0.5f ? 4 * t * t * t : 1 - powf(-2 * t + 2, 3) / 2; }
+
+static void intro(int f)
+{
+    float t = f / 60.0f;
+    const u32 teal = C_DECK[0], coral = C_DECK[1];
+    gfx_begin(C_BG0);
+    gfx_hgradient(0, 0, 200, SCREEN_H, color_mix(C_BG0, teal, 0.08f), C_BG0);
+    gfx_hgradient(280, 0, 200, SCREEN_H, C_BG0, color_mix(C_BG0, coral, 0.07f));
+    /* the record: grows in, then slides left to make room for the name */
+    float in = ease_out(t / 0.5f), slide = ease_inout((t - 0.95f) / 0.5f);
+    float cx = 240 - 66 * slide, cy = 136, R = 58 * (0.6f + 0.4f * in);
+    int al = (int)(255 * in);
+    /* beat pulses once the needle is down (133 BPM) */
+    for (int b = 0; b < 3; b++) {
+        float pt = (t - 0.8f - b * 0.45f) / 0.6f;
+        if (pt > 0 && pt < 1)
+            gfx_disc(cx, cy, R + 4 + 40 * ease_out(pt), ALPHA(teal, (int)(70 * (1 - pt))));
+    }
+    gfx_disc(cx, cy, R + 3, ALPHA(C_BG3, al));
+    gfx_disc(cx, cy, R, ALPHA(RGB(0x0B0E10), al));
+    for (int g = 0; g < 6; g++)
+        gfx_disc(cx, cy, R * (0.92f - g * 0.08f), ALPHA(g & 1 ? RGB(0x0B0E10) : RGB(0x161B1F), al));
+    /* it spins up to speed: the angle is the integral of a speed that eases in */
+    float spd = 1.6f * 2 * (float)M_PI; /* turns a second, at full speed */
+    float a = t < 0.6f ? spd * t * t / 1.2f : spd * (0.3f + (t - 0.6f));
+    float ca = cosf(a), sa = sinf(a);
+    for (int j = 0; j < 12; j++) {
+        float r = R * (0.38f + j * 0.048f);
+        gfx_disc(cx + r * ca, cy + r * sa, 1.6f, ALPHA(C_FG2, (int)(al * (150 - j * 9) / 255)));
+        gfx_disc(cx - r * ca, cy - r * sa, 1.1f, ALPHA(C_FG4, (int)(al * 80 / 255)));
+    }
+    gfx_disc(cx, cy, R * 0.32f, ALPHA(teal, al));
+    gfx_disc(cx + R * 0.19f * ca, cy + R * 0.19f * sa, R * 0.06f, ALPHA(coral, al));
+    gfx_disc(cx, cy, 2.5f, ALPHA(C_FG0, al));
+    /* the tonearm: from its rest beside the record onto the grooves */
+    float arm = ease_inout((t - 0.35f) / 0.45f);
+    float px = cx + R + 14, py = cy - R + 4, len = R * 1.3f;
+    float th = (78 + 46 * arm) * (float)M_PI / 180;
+    float tx = px + len * cosf(th), ty = py + len * sinf(th);
+    int arm_al = (int)(255 * ease_out((t - 0.15f) / 0.3f));
+    for (int j = 0; j <= 28; j++) {
+        float k = j / 28.0f;
+        gfx_disc(px + (tx - px) * k, py + (ty - py) * k, 1.5f, ALPHA(C_FG2, arm_al));
+    }
+    gfx_disc(px - 9 * cosf(th), py - 9 * sinf(th), 5, ALPHA(C_FG4, arm_al)); /* counterweight */
+    gfx_disc(px, py, 7, ALPHA(C_BG3, arm_al));
+    gfx_disc(px, py, 3.5f, ALPHA(C_FG2, arm_al));
+    float hx = cosf(th + 0.38f), hy = sinf(th + 0.38f); /* the headshell, angled in */
+    for (int j = 0; j < 5; j++)
+        gfx_disc(tx + hx * j * 2.2f, ty + hy * j * 2.2f, 3.2f, ALPHA(coral, arm_al));
+    /* the name, and what it is */
+    float nt = ease_out((t - 1.1f) / 0.5f);
+    if (nt > 0) {
+        int na = (int)(255 * nt);
+        float nx = 268 + 14 * (1 - nt);
+        gfx_text(FONT_HERO, nx, cy + 2, "qew", ALPHA(C_FG0, na), AL_LEFT, AL_MIDDLE);
+        float st = ease_out((t - 1.35f) / 0.4f);
+        gfx_text(FONT_SMALL, nx + 3, cy + 30, "mix on the PSP, or control a DJ app", ALPHA(C_FG4, (int)(255 * st)), AL_LEFT, AL_MIDDLE);
+    }
+    /* out: to dark */
+    if (f > INTRO_OUT) gfx_rect(0, 0, SCREEN_W, SCREEN_H, ALPHA(C_BG0, (int)(255 * clamp01((f - INTRO_OUT) / (float)(INTRO_DARK - INTRO_OUT)))));
+    gfx_end();
+}
+
+/* ---------------------------------------------------------- the mode picker */
+
+/* after the welcome: Controller (a DJ app over USB) or Player (on the PSP). The last
+ * choice is remembered in mode.txt next to the EBOOT and picked to start with. */
+static void picker(int choice, float in, float out)
+{
+    gfx_begin(C_BG0);
+    gfx_hgradient(0, 0, 200, SCREEN_H, color_mix(C_BG0, C_DECK[0], 0.07f), C_BG0);
+    gfx_hgradient(280, 0, 200, SCREEN_H, C_BG0, color_mix(C_BG0, C_DECK[1], 0.06f));
+    gfx_text(FONT_LOGO, 12, 6, "qew", C_FG0, AL_LEFT, AL_TOP);
+    gfx_text(FONT_TITLE, 240, 42, "How do you want to play?", C_FG0, AL_CENTER, AL_MIDDLE);
+    static const char *const title[2] = {"CONTROLLER", "PLAYER"};
+    static const char *const l1[2] = {"Control a DJ app", "Mix on the PSP itself"};
+    static const char *const l2[2] = {"on a computer, over USB", "MP3s from the MUSIC folder"};
+    for (int c = 0; c < 2; c++) {
+        int on = choice == c;
+        u32 col = C_DECK[c];
+        float w = 186, h = 158, x = c ? 254 : 40, y = 64 - (on ? 3 : 0);
+        if (on) {
+            gfx_rrect(x - 3, y - 3, w + 6, h + 6, 15, color_mix(C_BG0, col, 0.5f));
+            gfx_rrect(x, y, w, h, 12, color_mix(C_BG1, col, 0.08f));
+        } else {
+            gfx_rrect(x, y, w, h, 12, C_BG1);
+        }
+        float cx = x + w / 2, cy = y + 52;
+        u32 ink = on ? C_FG2 : C_FG4, acc = on ? col : C_BG3;
+        if (c == 0) {
+            /* a PSP, the cable, a computer */
+            gfx_rrect(cx - 66, cy - 12, 52, 24, 12, C_BG3);
+            gfx_rrect(cx - 54, cy - 8, 28, 16, 2, on ? color_mix(C_BG0, col, 0.4f) : C_BG2);
+            gfx_disc(cx - 59, cy, 2, ink);
+            gfx_disc(cx - 21, cy, 2, ink);
+            for (int j = 0; j < 9; j++) gfx_disc(cx - 10 + j * 4, cy, 1.2f, acc);
+            gfx_rrect(cx + 28, cy - 22, 44, 32, 4, C_BG3);
+            gfx_rrect(cx + 31, cy - 19, 38, 26, 2, on ? color_mix(C_BG0, col, 0.4f) : C_BG2);
+            gfx_rect(cx + 47, cy + 10, 6, 7, C_BG3);
+            gfx_rrect(cx + 38, cy + 16, 24, 4, 2, C_BG3);
+        } else {
+            /* two records */
+            for (int r = 0; r < 2; r++) {
+                float rx = cx + (r ? 26 : -26);
+                u32 lab = on ? C_DECK[r] : C_BG3;
+                gfx_disc(rx, cy, 25, C_BG3);
+                gfx_disc(rx, cy, 23, RGB(0x0B0E10));
+                for (int g = 0; g < 3; g++) gfx_disc(rx, cy, 20 - g * 4, g & 1 ? RGB(0x0B0E10) : RGB(0x161B1F));
+                gfx_disc(rx, cy, 8, lab);
+                gfx_disc(rx, cy, 1.5f, C_FG0);
+            }
+        }
+        gfx_text(FONT_TITLE, cx, y + 102, title[c], on ? C_FG0 : C_FG2, AL_CENTER, AL_MIDDLE);
+        gfx_text(FONT_SMALL, cx, y + 122, l1[c], on ? C_FG2 : C_FG4, AL_CENTER, AL_MIDDLE);
+        gfx_text(FONT_SMALL, cx, y + 136, l2[c], C_FG4, AL_CENTER, AL_MIDDLE);
+    }
+    /* how */
+    static const char *const none[] = {0, 0};
+    float x = hint(176, 252, (const int[]){H_LR, H_END}, none, "choose");
+    gfx_rrect(x, 246, 13, 12, 4, C_BG2);
+    gfx_icon(ICON_CROSS, x + 6.5f, 252, 8, C_FG2);
+    gfx_text(FONT_TINY, x + 17, 252, "start", C_FG4, AL_LEFT, AL_MIDDLE);
+    float dark = fmaxf(1 - in, out);
+    if (dark > 0) gfx_rect(0, 0, SCREEN_W, SCREEN_H, ALPHA(C_BG0, (int)(255 * dark)));
+    gfx_end();
+}
+
+static void mode_path(char *p, int n, const char *argv0)
+{
+    snprintf(p, n, "%s", argv0);
+    char *sl = strrchr(p, '/');
+    if (sl) snprintf(sl + 1, n - (sl + 1 - p), "mode.txt");
+    else snprintf(p, n, "mode.txt");
+}
+
+static int mode_read(const char *argv0)
+{
+    char p[300], b[16] = {0};
+    mode_path(p, sizeof(p), argv0);
+    SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (fd < 0) return MODE_CONTROLLER;
+    sceIoRead(fd, b, sizeof(b) - 1);
+    sceIoClose(fd);
+    return !strncmp(b, "player", 6) ? MODE_PLAYER : MODE_CONTROLLER;
+}
+
+static void mode_write(const char *argv0, int mode)
+{
+    char p[300];
+    mode_path(p, sizeof(p), argv0);
+    SceUID fd = sceIoOpen(p, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return;
+    const char *t = mode == MODE_PLAYER ? "player\n" : "controller\n";
+    sceIoWrite(fd, t, strlen(t));
+    sceIoClose(fd);
 }
 
 /* ------------------------------------------------------------------- main */
@@ -852,10 +1346,13 @@ int main(int argc, char **argv)
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     gfx_init();
 
-    static char err[160];
-    int ok = setup(argc > 0 ? argv[0] : "ms0:/PSP/GAME/QEW/EBOOT.PBP", err, sizeof(err)) == 0;
+    static char err[160], cpu_text[64];
+    const char *argv0 = argc > 0 ? argv[0] : "ms0:/PSP/GAME/QEW/EBOOT.PBP";
+    int ok = 0; /* the chosen mode is running */
+    /* the mode picker: its choice (0 Controller, 1 Player), frames shown, frames since X */
+    int choice = mode_read(argv0) == MODE_PLAYER, pick_f = 0, pick_out = 0;
 
-    View v = {PAGE_MIXER, 0, 0, 0, 0, CONN_NONE, -1, 0, 0, ok ? NULL : err};
+    View v = {.page = PAGE_MIXER, .conn = CONN_NONE, .battery = -1};
     for (int i = 0; i < 2; i++) {
         s_deck[i].knob[K_VOL] = 127;
         for (int k = 1; k < K_COUNT; k++) s_deck[i].knob[k] = 64;
@@ -863,9 +1360,14 @@ int main(int argc, char **argv)
         s_deck[i].loop32 = s_deck[i].jump32 = 4 * 32;
     }
     unsigned old = 0;
-    int attached = 0, repeat = 0, last_x = -1, frame = 0, nudge_ch = -1, last_ny = 64;
+    int attached = 0, repeat = 0, frame = 0, nudge_ch = -1, last_ny = 64;
     int sent[4] = {0}, sent_ch[4], vrepeat = 0;
     float tempo_acc = 0;
+    /* Vinyl page: which deck our hand is on, the stick's last angle, ticks not sent
+     * yet, and the crossfader to go back to after a cut */
+    int touch_ch = -1, stick_ok = 0, cut_back = 64;
+    float stick_a = 0, tick_acc = 0;
+    int intro_f = 0; /* the welcome's frame; INTRO_FRAMES once it's over */
     int since = 0, ever_heard = 0; /* frames since the cable went in; Mixxx answered this run */ /* a face button's note that still needs its note off */
 
     while (!s_quit) {
@@ -879,6 +1381,7 @@ int main(int argc, char **argv)
             v.charging = scePowerIsBatteryCharging();
             scePowerTick(PSP_POWER_TICK_ALL); /* no auto-sleep and no dimming in the middle of a set */
         }
+        if (s_resumed && s_mode != MODE_CONTROLLER) s_resumed = 0; /* the player reopens its files itself */
         if (ok && s_resumed) { /* back from sleep: the USB port was reset, start over */
             s_resumed = 0;
             usb_off();
@@ -888,10 +1391,63 @@ int main(int argc, char **argv)
             }
         }
 
-        if (!ok && (press & PSP_CTRL_CROSS))
+        /* the welcome: any button skips to the app's fade-in. The USB side above
+         * and below keeps going; the controls wait until it's over */
+        if (intro_f < INTRO_DARK) {
+            if (press && intro_f < INTRO_OUT) intro_f = INTRO_OUT; /* fade out from here */
+            else intro_f++;
+            press = 0;
+        } else if (s_mode == MODE_NONE) {
+            /* the picker fades in, X fades it out, then the mode starts and the app fades in */
+            pick_f++;
+            if (pick_out) {
+                if (++pick_out > 10) {
+                    s_mode = choice ? MODE_PLAYER : MODE_CONTROLLER;
+                    mode_write(argv0, s_mode);
+                    if (s_mode == MODE_CONTROLLER) {
+                        ok = setup(argv0, err, sizeof(err)) == 0;
+                    } else {
+                        char bpm_file[300];
+                        mode_path(bpm_file, sizeof(bpm_file), argv0);
+                        strcpy(strrchr(bpm_file, '/') ? strrchr(bpm_file, '/') + 1 : bpm_file, "qew-tempo.txt");
+                        ok = engine_start(bpm_file, err, sizeof(err)) == 0;
+                        scePowerSetClockFrequency(333, 333, 166); /* the sound needs all of it */
+                        br_read(NULL);
+                        br_focus();
+                    }
+                    v.err = ok ? NULL : err;
+                }
+            } else if (pick_f > 8) {
+                if (press & (PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER | PSP_CTRL_UP)) choice = 0;
+                if (press & (PSP_CTRL_RIGHT | PSP_CTRL_RTRIGGER | PSP_CTRL_DOWN)) choice = 1;
+                if (press & PSP_CTRL_CROSS) pick_out = 1;
+            }
+            press = 0;
+        } else if (intro_f < INTRO_FRAMES) {
+            intro_f++;
+            press = 0;
+        }
+
+        if (s_mode != MODE_NONE && !ok && (press & PSP_CTRL_CROSS))
             break;
 
-        if (ok) {
+        if (ok && s_mode == MODE_PLAYER) {
+            static char dir[300];
+            if (!dir[0]) {
+                snprintf(dir, sizeof(dir), "%s", argv0);
+                char *sl = strrchr(dir, '/');
+                if (sl) sl[1] = 0;
+            }
+            engine_log(dir);
+            engine_feedback(feedback);
+            attached = 1;
+            v.conn = CONN_MIXXX;
+            int mix, dec, rd, peak;
+            engine_cpu(&mix, &dec, &rd, &peak);
+            (void)mix, (void)dec, (void)rd;
+            snprintf(cpu_text, sizeof(cpu_text), "CPU %d%%", peak); /* the busiest moment */
+            v.conn_text = engine_automix_text() ? engine_automix_text() : cpu_text;
+        } else if (ok) {
             kcall(s_fn_status, (unsigned)&s_st, 0);
             static unsigned rx[64] __attribute__((aligned(64)));
             int n;
@@ -901,10 +1457,12 @@ int main(int argc, char **argv)
                 attached = 1;
                 s_heard = 0;
                 since = 0;
-                last_x = -1;
             } else if (!s_st.speed && attached) {
                 attached = 0;
                 s_deck[0].nudge = s_deck[1].nudge = 0;
+                s_deck[0].touched = s_deck[1].touched = 0;
+                touch_ch = -1;
+                v.cut = 0;
                 memset(sent, 0, sizeof(sent));
             }
             if (attached) {
@@ -919,17 +1477,18 @@ int main(int argc, char **argv)
                    : since < 240 ? CONN_USB : ever_heard ? CONN_LOST : CONN_NOANSWER;
         }
 
-        if (ok) {
+        if (ok && intro_f >= INTRO_FRAMES) {
             if (press & PSP_CTRL_LTRIGGER) v.focus = 0;
             if (press & PSP_CTRL_RTRIGGER) v.focus = 1;
             int shift = (now & PSP_CTRL_SELECT) != 0;
             unsigned ch = v.focus;
             v.shift = shift;
             if (press & PSP_CTRL_START) {
-                if (!shift) v.page = (v.page + 1) % PAGE_COUNT;
+                if (!shift) v.page = next_page(v.page);
                 else if (attached) midi(0x90 | ch, P_TEMPO_ZERO, 127);
             }
             int perform = v.page == PAGE_PERFORM, library = v.page == PAGE_LIBRARY, fxp = v.page == PAGE_FX;
+            int vinyl = v.page == PAGE_VINYL;
             int mk = v.sel >= NSTRIP ? v.sel - NSTRIP : -1; /* a master knob */
             int k = mk < 0 ? STRIP[v.sel] : 0;
             unsigned kst = mk < 0 ? ch : 0, knum = mk < 0 ? P_KNOB + k : P_MKNOB + mk;
@@ -940,10 +1499,18 @@ int main(int argc, char **argv)
                 int vdir = (now & PSP_CTRL_DOWN) ? 1 : (now & PSP_CTRL_UP) ? -1 : 0;
                 /* a row at once, then after 0.3 s one every 3 frames */
                 if (!vdir) vrepeat = 0;
-                else if (vrepeat++ == 0 || (vrepeat > 18 && vrepeat % 3 == 0))
-                    if (attached) midi(0xB0, P_LIB_MOVE, (vdir * (shift ? 10 : 1)) & 0x7F);
-                if (attached && (press & PSP_CTRL_LEFT)) midi(0x90 | ch, P_LIB_SIDEBAR, 127);
-                if (attached && (press & PSP_CTRL_RIGHT)) midi(0x90 | ch, P_LIB_TRACKS, 127);
+                else if (vrepeat++ == 0 || (vrepeat > 18 && vrepeat % 3 == 0)) {
+                    if (s_mode == MODE_PLAYER) br_move(vdir * (shift ? 10 : 1));
+                    else if (attached) midi(0xB0, P_LIB_MOVE, (vdir * (shift ? 10 : 1)) & 0x7F);
+                }
+                if (s_mode == MODE_PLAYER) {
+                    /* Left: up a folder; Right: into the folder */
+                    if (press & PSP_CTRL_LEFT) br_back();
+                    if ((press & PSP_CTRL_RIGHT) && s_br_n && s_br[s_br_sel].dir) br_ok(ch);
+                } else {
+                    if (attached && (press & PSP_CTRL_LEFT)) midi(0x90 | ch, P_LIB_SIDEBAR, 127);
+                    if (attached && (press & PSP_CTRL_RIGHT)) midi(0x90 | ch, P_LIB_TRACKS, 127);
+                }
             } else if (fxp && shift && v.fxsel >= FXI_EFF1) {
                 /* SELECT + Up/Down on an effect: load the next / previous effect there */
                 int n = 3 * v.focus + v.fxsel - FXI_EFF1;
@@ -952,6 +1519,9 @@ int main(int argc, char **argv)
             } else if (fxp) {
                 if (press & PSP_CTRL_UP) v.fxsel = (v.fxsel + FXI_COUNT - 1) % FXI_COUNT;
                 if (press & PSP_CTRL_DOWN) v.fxsel = (v.fxsel + 1) % FXI_COUNT;
+            } else if (vinyl) {
+                if (attached && (press & PSP_CTRL_UP)) midi(0x90 | ch, P_JUMP_FWD, 127);
+                if (attached && (press & PSP_CTRL_DOWN)) midi(0x90 | ch, P_JUMP_BACK, 127);
             } else if (!perform) {
                 if (press & PSP_CTRL_UP) v.sel = (v.sel + NSEL - 1) % NSEL;
                 if (press & PSP_CTRL_DOWN) v.sel = (v.sel + 1) % NSEL;
@@ -972,7 +1542,12 @@ int main(int argc, char **argv)
                         sent[b] = 0;
                     }
                     if (press & face[b]) {
-                        if (library) {
+                        if (library && s_mode == MODE_PLAYER) {
+                            if (lib[b] == P_LIB_OK) br_ok(ch);
+                            else if (lib[b] == P_LIB_BACK) br_back();
+                            else if (lib[b] == P_EJECT) engine_load(ch, NULL);
+                            else if (lib[b] == P_LIB_PREVIEW) br_automix(shift);
+                        } else if (library) {
                             midi(0x90 | ch, lib[b], 127);
                         } else if (fxp) {
                             /* square / circle: FX 1 / 2 on this deck; triangle: next (SELECT:
@@ -1000,7 +1575,7 @@ int main(int argc, char **argv)
             }
             if (fxeff >= 0 && shift && (press & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) && attached)
                 midi(0x90, P_FX_ERESET + fxeff, 127); /* SELECT + Left/Right: reset its knob */
-            int dir = perform || library ? 0 : (now & PSP_CTRL_RIGHT) ? 1 : (now & PSP_CTRL_LEFT) ? -1 : 0;
+            int dir = perform || library || vinyl ? 0 : (now & PSP_CTRL_RIGHT) ? 1 : (now & PSP_CTRL_LEFT) ? -1 : 0;
             if (!dir) {
                 repeat = 0;
             } else if (now & PSP_CTRL_SELECT) {
@@ -1011,22 +1586,44 @@ int main(int argc, char **argv)
                     midi(0xB0 | kst, knum, dir > 0 ? 1 : 127);
                 repeat++;
             }
-            /* stick: dead zone in the middle, so letting go centres the crossfader */
-            int lx = pad.Lx, x;
-            if (lx > 110 && lx < 146) x = 64;
-            else if (lx <= 110) x = lx * 63 / 110;
-            else x = 65 + (lx - 146) * 62 / 109;
-            if (!attached || last_x < 0) {
-                last_x = x; /* no jump when the cable goes in */
-            } else if (x != last_x) {
-                midi(0xB0, P_XFADE, x);
-                s_xfade = x;
-                last_x = x;
+            /* stick sideways: moves the crossfader, faster the further it's pushed,
+             * and it stays where it's left (a short stop in the middle, to find it).
+             * SELECT + sideways: back to the middle. Not on the Vinyl page (the
+             * stick is the record there). */
+            {
+                static float xf;
+                static int xf_hold, xf_done;
+                int sdx = pad.Lx - 128, sdy = 128 - pad.Ly;
+                int side = !vinyl && attached && abs(sdx) > 24 && abs(sdx) >= abs(sdy);
+                if (!side) {
+                    xf = s_xfade; /* (Mixxx or Automix may move it meanwhile) */
+                    xf_hold = xf_done = 0;
+                } else if (shift) {
+                    if (!xf_done && s_xfade != 64) {
+                        midi(0xB0, P_XFADE, 64);
+                        s_xfade = 64;
+                    }
+                    xf = 64;
+                    xf_done = 1;
+                } else if (xf_hold > 0) {
+                    xf_hold--;
+                } else {
+                    float m = (abs(sdx) - 24) / 100.0f;
+                    m = m > 1 ? 1 : m;
+                    float nx = xf + (0.3f + 5.7f * m * m) * (sdx > 0 ? 1 : -1); /* all the way across: ~0.4 s pushed fully */
+                    if ((xf < 64 && nx >= 64) || (xf > 64 && nx <= 64)) nx = 64, xf_hold = 15;
+                    xf = nx < 0 ? 0 : nx > 127 ? 127 : nx;
+                    int xv = (int)lrintf(xf);
+                    if (xv != s_xfade) {
+                        midi(0xB0, P_XFADE, xv);
+                        s_xfade = xv;
+                    }
+                }
             }
             /* up/down: nudge the selected deck, only while the stick is more up/down
              * than sideways (moving the crossfader shouldn't nudge). Up = faster. */
-            int dx = lx - 128, dy = 128 - pad.Ly, ny = 64;
-            int vert = (dy > 18 || dy < -18) && abs(dy) > abs(dx);
+            int dx = pad.Lx - 128, dy = 128 - pad.Ly, ny = 64;
+            int vert = !vinyl && (dy > 18 || dy < -18) && abs(dy) > abs(dx);
             if (vert && !shift) {
                 int m = (abs(dy) - 18) * 63 / 110;
                 ny = 64 + (dy > 0 ? (m > 63 ? 63 : m) : -(m > 64 ? 64 : m));
@@ -1063,12 +1660,70 @@ int main(int argc, char **argv)
                 }
                 last_ny = ny;
             }
+
+            /* Vinyl page: the hand is on the focused deck's record while its shoulder
+             * button is held (another deck, or another page, lets go) */
+            unsigned trig = v.focus ? PSP_CTRL_RTRIGGER : PSP_CTRL_LTRIGGER;
+            int touch = vinyl && attached && (now & trig) ? v.focus : -1;
+            if (touch != touch_ch) {
+                if (touch_ch >= 0) {
+                    if (attached) midi(0x80 | touch_ch, P_TOUCH, 0);
+                    s_deck[touch_ch].touched = 0;
+                }
+                if (touch >= 0) {
+                    midi(0x90 | touch, P_TOUCH, 127);
+                    s_deck[touch].touched = 1;
+                }
+                touch_ch = touch;
+            }
+            /* the stick round in circles turns the record: clockwise = forward. Only
+             * near the rim, where the angle means something; one stick turn is one
+             * turn of the record (SELECT: four) */
+            float sx = pad.Lx - 128.0f, sy = pad.Ly - 128.0f;
+            if (vinyl && sx * sx + sy * sy > 70 * 70) {
+                float a = atan2f(sy, sx);
+                if (stick_ok) {
+                    float da = a - stick_a;
+                    if (da > (float)M_PI) da -= 2 * (float)M_PI;
+                    if (da < -(float)M_PI) da += 2 * (float)M_PI;
+                    tick_acc += da * P_PLATTER_REV / (2 * (float)M_PI) * (shift ? 4 : 1);
+                }
+                stick_a = a;
+                stick_ok = 1;
+            } else {
+                stick_ok = 0;
+                tick_acc = 0;
+            }
+            int ticks = (int)tick_acc;
+            if (ticks > 63) ticks = 63;
+            if (ticks < -63) ticks = -63;
+            if (ticks && attached) {
+                midi(0xB0 | ch, P_PLATTER, ticks & 0x7F);
+                s_deck[ch].spin += ticks * 2 * (float)M_PI / P_PLATTER_REV;
+                if (!s_deck[ch].touched) s_deck[ch].turn_glow = 1;
+            }
+            tick_acc -= ticks;
+            /* D-pad Left / Right on the Vinyl page: crossfader all the way to A / B
+             * while held, then back where it was */
+            int cut = vinyl && attached ? (now & PSP_CTRL_LEFT) ? -1 : (now & PSP_CTRL_RIGHT) ? 1 : 0 : 0;
+            if (cut != v.cut) {
+                if (v.cut == 0) cut_back = s_xfade;
+                int xv = cut < 0 ? 0 : cut > 0 ? 127 : cut_back;
+                if (attached) {
+                    midi(0xB0, P_XFADE, xv);
+                    s_xfade = xv;
+                }
+                v.cut = cut;
+            }
         }
         old = now;
         animate();
-        draw(&v);
+        if (intro_f < INTRO_DARK) intro(intro_f);
+        else if (s_mode == MODE_NONE) picker(choice, pick_f / 8.0f, pick_out / 10.0f);
+        else draw(&v, 1 - (intro_f - INTRO_DARK) / (float)(INTRO_FRAMES - INTRO_DARK));
     }
-    if (ok) usb_off();
+    if (ok && s_mode == MODE_CONTROLLER) usb_off();
+    if (ok && s_mode == MODE_PLAYER) engine_stop();
     sceKernelExitGame();
     return 0;
 }

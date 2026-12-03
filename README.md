@@ -1,7 +1,9 @@
-<p align="center"><img src="docs/banner.png" alt="Qew: the PSP as a USB-MIDI controller for Mixxx" width="100%"></p>
+<p align="center"><img src="docs/banner.png" alt="Qew: a two-deck DJ player on the PSP and a USB-MIDI controller for Mixxx, openDJ and VirtualDJ" width="100%"></p>
 
-A PSP homebrew that turns the PSP into a USB-MIDI controller for Mixxx. There
-is no program on the PC. Over the USB cable the PSP shows up as a standard MIDI
+A PSP homebrew for DJing, in two modes. **Player** mixes two decks on the PSP
+itself, from the MP3s in its MUSIC folder. **Controller** turns the PSP into a
+USB-MIDI controller for Mixxx (also openDJ and VirtualDJ, see below); there
+is no program to install on the PC. Over the USB cable the PSP shows up as a standard MIDI
 device (Linux, Windows and macOS have the driver built in).
 
 It covers transport, the mixer and beatmatching for two decks: play, cue,
@@ -23,8 +25,9 @@ Download `Qew-<version>.zip` from the
 
 - **PSP** (needs ARK): copy the zip's `PSP` folder to the root of the Memory
   Stick. That puts `EBOOT.PBP` and `usbmidi.prx` in `ms0:/PSP/GAME/QEW/`,
-  and the Mixxx files in `ms0:/PSP/GAME/QEW/MIXXX/`, so any computer can take
-  them off the PSP (its normal USB mode) for Mixxx.
+  and the DJ app files in `ms0:/PSP/GAME/QEW/MIXXX/`, `OPENDJ/` and
+  `VIRTUALDJ/`, so any computer can take them off the PSP (its normal USB
+  mode).
 - **Mixxx**: copy `Qew.midi.xml` and `Qew-scripts.js` (the zip's `Mixxx`
   folder) to
   `~/.mixxx/controllers/` (or `~/.local/share/mixxx/controllers/`, whichever folder your Mixxx uses for its settings) on Linux,
@@ -54,9 +57,48 @@ Tried on Windows 11 with Mixxx 2.5.6 (2026-11-26). No driver to install.
    available!" and has no "Loading controller mapping from" line.
 5. The PSP's screen shows Mixxx's decks as soon as the mapping loads.
 
+### openDJ
+
+[openDJ](https://github.com/openwave-studio/opendj) runs Mixxx mappings, so
+Qew uses the same script there with a small switch file. Not tried in openDJ
+yet.
+
+openDJ 0.9.6 only reads mappings from its own folder inside the AppImage, so
+on Linux start it with `tools/opendj-qew.sh` (the zip's `openDJ` folder):
+
+1. Copy `Qew-openDJ.midi.xml`, `Qew-scripts.js` and `Qew-openDJ.js` to
+   `~/.local/share/qew/opendj/`.
+2. Run `opendj-qew.sh`. It finds the newest `openDJ-*.AppImage` in
+   `~/Applications` or `~/Downloads` (or set `OPENDJ_APPIMAGE`), copies
+   openDJ's own mappings plus Qew's to `~/.local/share/qew/opendj-controllers/`
+   and starts openDJ on that folder (`OPENDJ_CONTROLLERS`).
+3. In Settings > Controllers, set the PSP's ("USB Device 0x54c") mapping to
+   **Qew (openDJ)**. openDJ remembers it.
+
+Missing in openDJ, as it has no such controls yet: hotcue colours and
+position marks on the PSP, and loading a track into the preview deck from
+the Library page (square only starts/stops it).
+
+### VirtualDJ
+
+A VirtualDJ 8+ device definition and mapping, made from VirtualDJ's controller
+docs. Tried on Windows (2026-12-03).
+
+1. Copy `VirtualDJ/Devices/Qew.xml` to `Documents/VirtualDJ/Devices/` and
+   `VirtualDJ/Mappers/Qew.xml` to `Documents/VirtualDJ/Mappers/` (or the
+   same folders in VirtualDJ's home folder, if yours is elsewhere).
+2. Start Qew, plug in the PSP, then start VirtualDJ. It finds the PSP by its
+   USB ids and shows it as **QEW** in Settings > Controllers.
+
+Differences from Mixxx: the FX page drives each deck's three effect slots
+(FX 1 = deck 1, FX 2 = deck 2); the units' MIX / META knobs and presets do
+nothing; the PSP's tempo readout stays at 0 %; set hotcues show lit but not
+in colour. VirtualDJ's controller licence rules apply (the Home edition only
+allows some controllers).
+
 ## Controls
 
-START switches between four pages: **Mixer**, **Performance**, **Library** and **FX**.
+START switches between five pages: **Mixer**, **Performance**, **Library**, **FX** and **Vinyl**.
 
 | PSP | Does |
 |---|---|
@@ -91,12 +133,40 @@ START switches between four pages: **Mixer**, **Performance**, **Library** and *
 | X | the chosen effect on/off |
 | SELECT + X | the whole unit on/off (the panel warns when it's off) |
 | Triangle | the chosen unit's next chain preset (SELECT: previous) |
-| **All pages** | |
+| **Vinyl page** | (the decks as turning records; X, Square, Triangle, Circle as on the Mixer page) |
+| Analog stick round in circles | turn the deck's record: clockwise forward, anticlockwise back. Bends the tempo while it plays, seeks while paused |
+| Hold L / R | hand on deck A's / B's record: the stick scratches it, and it spins back up when you let go |
+| SELECT + stick round | four times faster (to seek through a track) |
+| Left / Right (hold) | crossfader cut: only deck A / only deck B while held |
+| Up / Down | beat jump forward / back |
+| **All pages** | (the stick as below on every page but Vinyl) |
 | SELECT + stick up/down | lasting tempo change (the further it's pushed, the faster it moves) |
 | SELECT + START | tempo back to 0 % |
 | Analog stick left/right | crossfader |
 | Analog stick up/down | nudge the deck faster/slower (as far as it's pushed; scrubs while paused) |
 | HOME | the PSP's menu (quit from there) |
+
+### Player mode
+
+Pick **Player** after the welcome (Qew remembers the choice in `mode.txt` next
+to the EBOOT). The decks play MP3s from `ms0:/MUSIC` on the PSP itself, and the
+pages work as above, with these differences:
+
+| PSP | Does |
+|---|---|
+| **Library page** | (the MUSIC folder, folders first) |
+| Left / Right | up a folder / into the folder |
+| X | open the folder, or load the track to the deck (L / R picks the deck) |
+| Square | Automix from the chosen track, in folder order; with SELECT, shuffled. Again: stop |
+| **FX page** | two units with Qew's own effects: echo, reverb, flanger, phaser, filter, bitcrusher, trance gate |
+
+- **BPM:** worked out when a track loads, and kept in `qew-tempo.txt` next to
+  the EBOOT, so a track is only analysed once. Sync, beat loops and beat jump
+  use it.
+- **Hotcues** are kept per track in `qew-cues.txt`.
+- **Automix** mixes each track into the next, beat-matched, 16 beats before
+  the end of the music; touching the decks or the crossfader hands back
+  control.
 
 ## During a set
 
@@ -107,16 +177,17 @@ START switches between four pages: **Mixer**, **Performance**, **Library** and *
   the Mixxx script lets go of anything the PSP was holding (a nudge, CUE, a
   hotcue), so no deck stays nudged or cueing. Mixxx 2.5 can't pick the PSP up
   again while it runs, so when the cable goes back in the PSP shows
-  **"Restart Mixxx to reconnect"**.
+  **"Restart DJ app"**.
 - **Sleep:** if the PSP sleeps anyway (the power switch), Qew restarts its USB
-  driver when it wakes, and the same message tells you to restart Mixxx.
+  driver when it wakes, and the same message tells you to restart the DJ app.
 - **PSP Go:** ARK's USB charging can block the connection on a Go, so Qew
   turns it off there before starting USB (as XLT does). Not tried on a Go yet.
 
 ## Build
 
 `make` (pspdev toolchain), then `tools/release.sh VERSION` for the zip.
-`tools/mkmapping.py` writes the Mixxx XML, `tools/make_art.py` and
+`tools/mkmapping.py` writes the Mixxx and openDJ XML, `tools/mkvdj.py` the
+VirtualDJ files, `tools/make_art.py` and
 `tools/make_icon1.sh` the XMB art.
 `tools/check.sh` shows what the PC received from the PSP. Notes on how the USB
 descriptors are made: the top of `prx/usbmidi/main.c`.

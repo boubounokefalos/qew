@@ -24,6 +24,7 @@ if not os.path.exists(COMFORTAA):
 ASCII = "".join(chr(c) for c in range(32, 127))
 FONTS = [  # C name, file, px, variable-font weight, characters
     ("FONT_LOGO", COMFORTAA, 14, 700, "qew"),
+    ("FONT_HERO", COMFORTAA, 46, 700, "qew"),  # the welcome animation
     ("FONT_BPM", NUNITO % "ExtraBold", 24, None, "0123456789.-:/ "),
     ("FONT_TITLE", NUNITO % "ExtraBold", 13, None, ASCII),
     ("FONT_BOLD", NUNITO % "ExtraBold", 12, None, ASCII),

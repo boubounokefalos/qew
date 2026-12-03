@@ -1,9 +1,14 @@
-// Qew: the PSP as a USB-MIDI controller: transport, mixer, nudge.
+// Qew: the PSP as a USB-MIDI controller: transport, mixer, nudge, scratching.
 // Messages: src/proto.h in the Qew repository (keep the numbers the same).
 //
 // Deck channel 0 = [Channel1] (deck A), 1 = [Channel2] (deck B).
 
 var Qew = {};
+
+// true under openDJ (set by Qew-openDJ.js, loaded after this file): it runs
+// Mixxx mappings, but has no rate_ratio, track_samples, wheel, hotcue colours
+// or preview-deck loading, so those few places use what it has instead
+Qew.OPENDJ = false;
 
 Qew.PLAY = 0x01;
 Qew.CUE = 0x02;
@@ -48,6 +53,15 @@ Qew.LIB_PREVIEW = 0x5C;
 Qew.EJECT = 0x5D;
 Qew.TEMPO_MOVE = 0x23;
 Qew.TEMPO_ZERO = 0x5E;
+Qew.TOUCH = 0x5F;
+Qew.PLATTER = 0x24;
+// ticks in one turn of the stick (= one turn of the record at 33 1/3 rpm): P_PLATTER_REV
+Qew.PLATTER_REV = 256;
+// scratch filter (Mixxx's usual values for a jog wheel)
+Qew.SCRATCH_ALPHA = 1 / 8;
+Qew.SCRATCH_BETA = Qew.SCRATCH_ALPHA / 32;
+// not touched: "jog" per tick (bends while playing, seeks while paused)
+Qew.JOG = 0.5;
 Qew.MKNOB = 0x28;
 Qew.FX_DECK = 0x18;
 Qew.FX_KNOB = 0x2C;
@@ -114,6 +128,24 @@ Qew.ALIVE = 0x7E;
 Qew.held = {};
 Qew.lastAlive = 0;
 
+// the deck's speed, 1 = its own tempo. openDJ has no rate_ratio: there it's
+// 1 + rate x rateRange x sign(rate_dir), as its engine works it out
+Qew.ratio = function(ch) {
+    if (!Qew.OPENDJ) return engine.getValue(ch, "rate_ratio");
+    var dir = engine.getValue(ch, "rate_dir") < 0 ? -1 : 1;
+    return 1 + engine.getValue(ch, "rate") * engine.getValue(ch, "rateRange") * dir;
+};
+
+Qew.setRatio = function(ch, r) {
+    if (!Qew.OPENDJ) {
+        engine.setValue(ch, "rate_ratio", r);
+        return;
+    }
+    var dir = engine.getValue(ch, "rate_dir") < 0 ? -1 : 1;
+    var range = engine.getValue(ch, "rateRange") || 0.08;
+    engine.setValue(ch, "rate", Math.max(-1, Math.min(1, (r - 1) / (range * dir))));
+};
+
 Qew.hold = function(group, key, value) {
     engine.setValue(group, key, value);
     if (value) Qew.held[group + "|" + key] = true;
@@ -121,6 +153,10 @@ Qew.hold = function(group, key, value) {
 };
 
 Qew.letGo = function() {
+    // a hand left on a record
+    for (var d = 0; d < 2; d++) {
+        if (engine.isScratching(d + 1)) engine.scratchDisable(d + 1, true);
+    }
     for (var gk in Qew.held) {
         var i = gk.indexOf("|");
         engine.setValue(gk.substring(0, i), gk.substring(i + 1), 0);
@@ -210,22 +246,29 @@ Qew.init = function(id, debugging) {
                     c.push(engine.makeConnection(ch, hc + "status", function(value) {
                         midi.sendShortMsg(note, Qew.HOTCUE + n, value >= 2 ? 127 : value >= 1 ? 64 : 0);
                     }));
-                    c.push(engine.makeConnection(ch, hc + "color", function(value) {
+                    if (!Qew.OPENDJ) c.push(engine.makeConnection(ch, hc + "color", function(value) {
                         var rgb = Math.max(0, value);
                         midi.sendShortMsg(cc, Qew.HC_COLOR + 4 * n, (rgb >> 17) & 0x7F);
                         midi.sendShortMsg(cc, Qew.HC_COLOR + 4 * n + 1, (rgb >> 9) & 0x7F);
                         midi.sendShortMsg(cc, Qew.HC_COLOR + 4 * n + 2, (rgb >> 1) & 0x7F);
                     }));
-                    c.push(engine.makeConnection(ch, hc + "position", function() { hcPos(n); }));
+                    if (!Qew.OPENDJ) c.push(engine.makeConnection(ch, hc + "position", function() { hcPos(n); }));
                 })(n);
             }
-            c.push(engine.makeConnection(ch, "track_samples", function() {
+            // (openDJ: no track length in samples, so no marks)
+            if (!Qew.OPENDJ) c.push(engine.makeConnection(ch, "track_samples", function() {
                 for (var n = 0; n < Qew.HOTCUES; n++) hcPos(n);
             }));
             // tempo in 1/100 %, 8192 = no change (rate_ratio 1.0)
-            c.push(engine.makeConnection(ch, "rate_ratio", function(value) {
-                send14(Qew.TEMPO_HI, Qew.TEMPO_LO, 8192 + (value - 1) * 10000);
-            }));
+            var tempo = function() {
+                send14(Qew.TEMPO_HI, Qew.TEMPO_LO, 8192 + (Qew.ratio(ch) - 1) * 10000);
+            };
+            if (!Qew.OPENDJ) {
+                c.push(engine.makeConnection(ch, "rate_ratio", tempo));
+            } else {
+                c.push(engine.makeConnection(ch, "rate", tempo));
+                c.push(engine.makeConnection(ch, "rateRange", tempo));
+            }
         })(d);
     }
     for (var u = 0; u < Qew.FX.length; u++) {
@@ -281,7 +324,7 @@ Qew.init = function(id, debugging) {
     c.push(engine.makeConnection("[Library]", "focused_widget", function(value) {
         midi.sendShortMsg(0xB0, Qew.LIB_FOCUS, Math.max(0, Math.min(127, value)));
     }));
-    c.push(engine.makeConnection("[PreviewDeck1]", "play_indicator", function(value) {
+    c.push(engine.makeConnection("[PreviewDeck1]", Qew.OPENDJ ? "play" : "play_indicator", function(value) {
         midi.sendShortMsg(0x90, Qew.LIB_PREVIEW, value > 0 ? 127 : 0);
     }));
     c.push(engine.makeConnection("[Master]", "crossfader", function() {
@@ -301,7 +344,7 @@ Qew.sendAll = function() {
 Qew.shutdown = function() {
     Qew.letGo();
     for (var d = 0; d < 2; d++) {
-        engine.setValue(Qew.decks[d], "wheel", 0);
+        if (!Qew.OPENDJ) engine.setValue(Qew.decks[d], "wheel", 0);
         for (var n = Qew.PLAY; n <= Qew.PFL; n++) {
             midi.sendShortMsg(0x90 | d, n, 0);
         }
@@ -313,7 +356,7 @@ Qew.shutdown = function() {
 Qew.hello = function(channel, control, value, status, group) {
     // a nudge left on when the cable was pulled
     Qew.letGo();
-    for (var d = 0; d < 2; d++) engine.setValue(Qew.decks[d], "wheel", 0);
+    for (var d = 0; d < 2; d++) if (!Qew.OPENDJ) engine.setValue(Qew.decks[d], "wheel", 0);
     Qew.lastAlive = Date.now();
     Qew.sendAll();
 };
@@ -371,7 +414,36 @@ Qew.nudge = function(channel, control, value, status, group) {
     var d = Qew.deckOf(status);
     if (d < 0) return;
     var s = Math.max(-1, Math.min(1, (value - 64) / 63));
+    if (Qew.OPENDJ) { /* no "wheel": its temporary rate buttons, small ones for a small push */
+        var keys = ["rate_temp_down", "rate_temp_down_small", "rate_temp_up_small", "rate_temp_up"];
+        var want = s <= -0.5 ? 0 : s < -0.05 ? 1 : s > 0.5 ? 3 : s > 0.05 ? 2 : -1;
+        for (var i = 0; i < keys.length; i++) {
+            var on = i === want ? 1 : 0;
+            if (on || Qew.held[Qew.decks[d] + "|" + keys[i]]) Qew.hold(Qew.decks[d], keys[i], on);
+        }
+        return;
+    }
     Qew.hold(Qew.decks[d], "wheel", (s < 0 ? -1 : 1) * s * s * Qew.NUDGE_MAX);
+};
+
+// Vinyl page: L / R held = hand on the record. Off: it spins back up (ramp).
+Qew.touch = function(channel, control, value, status, group) {
+    var d = Qew.deckOf(status);
+    if (d < 0) return;
+    if ((status & 0xF0) === 0x90 && value > 0) {
+        engine.scratchEnable(d + 1, Qew.PLATTER_REV, 33 + 1 / 3, Qew.SCRATCH_ALPHA, Qew.SCRATCH_BETA, true);
+    } else if (engine.isScratching(d + 1)) {
+        engine.scratchDisable(d + 1, true);
+    }
+};
+
+// the stick turned round: 1..63 forward, 65..127 back, in 1/PLATTER_REV of a turn
+Qew.platter = function(channel, control, value, status, group) {
+    var d = Qew.deckOf(status);
+    if (d < 0) return;
+    var ticks = value < 64 ? value : value - 128;
+    if (engine.isScratching(d + 1)) engine.scratchTick(d + 1, ticks);
+    else engine.setValue(Qew.decks[d], "jog", ticks * Qew.JOG);
 };
 
 // hotcue n: held down = playing from it (or previewing it while paused);
@@ -439,7 +511,7 @@ Qew.library = function(channel, control, value, status, group) {
     case Qew.LIB_PREVIEW:
         if (engine.getValue("[PreviewDeck1]", "play")) {
             engine.setValue("[PreviewDeck1]", "play", 0);
-        } else {
+        } else if (!Qew.OPENDJ) { /* (openDJ can't load the preview deck from a mapping) */
             script.triggerControl("[PreviewDeck1]", "LoadSelectedTrackAndPlay");
         }
         break;
@@ -462,8 +534,8 @@ Qew.tempoMove = function(channel, control, value, status, group) {
     var ch = Qew.decks[d];
     var steps = value < 64 ? value : value - 128;
     var range = engine.getValue(ch, "rateRange");
-    var r = engine.getValue(ch, "rate_ratio") + steps / 10000;
-    engine.setValue(ch, "rate_ratio", Math.max(1 - range, Math.min(1 + range, r)));
+    var r = Qew.ratio(ch) + steps / 10000;
+    Qew.setRatio(ch, Math.max(1 - range, Math.min(1 + range, r)));
 };
 
 // SELECT + START: tempo to 0 %; SELECT + triangle / circle (Mixer page): sync leader, key lock
@@ -472,7 +544,8 @@ Qew.deckToggle = function(channel, control, value, status, group) {
     if (d < 0 || value === 0) return;
     var ch = Qew.decks[d];
     if (control === Qew.TEMPO_ZERO) {
-        engine.setValue(ch, "rate_ratio", 1);
+        if (Qew.OPENDJ) script.triggerControl(ch, "rate_set_zero");
+        else engine.setValue(ch, "rate_ratio", 1);
     } else if (control === Qew.KEYLOCK) {
         script.toggleControl(ch, "keylock");
     } else if (control === Qew.LEADER) {

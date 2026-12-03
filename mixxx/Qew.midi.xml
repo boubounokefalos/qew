@@ -4,7 +4,7 @@
     <info>
         <name>Qew</name>
         <author>Qew</author>
-        <description>A Sony PSP running Qew, over its USB cable: play, cue, sync, PFL, hotcues, loops, beat jump, library browsing and loading, nudge, tempo, key lock, sync leader, gain, volume, 3-band EQ and filter for two decks, the crossfader, headphone cue mix and level, the main level, and two effect units. The PSP's screen shows the decks' state.</description>
+        <description>A Sony PSP running Qew, over its USB cable: play, cue, sync, PFL, hotcues, loops, beat jump, library browsing and loading, scratching and jogging, nudge, tempo, key lock, sync leader, gain, volume, 3-band EQ and filter for two decks, the crossfader, headphone cue mix and level, the main level, and two effect units. The PSP's screen shows the decks' state.</description>
     </info>
     <controller id="Qew">
         <scriptfiles>
@@ -205,6 +205,33 @@
                 <key>Qew.tempoMove</key>
                 <status>0xB0</status>
                 <midino>0x23</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>Qew.platter</key>
+                <status>0xB0</status>
+                <midino>0x24</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>Qew.touch</key>
+                <status>0x90</status>
+                <midino>0x5F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel1]</group>
+                <key>Qew.touch</key>
+                <status>0x80</status>
+                <midino>0x5F</midino>
                 <options>
                     <script-binding/>
                 </options>
@@ -664,6 +691,33 @@
                 <key>Qew.tempoMove</key>
                 <status>0xB1</status>
                 <midino>0x23</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>Qew.platter</key>
+                <status>0xB1</status>
+                <midino>0x24</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>Qew.touch</key>
+                <status>0x91</status>
+                <midino>0x5F</midino>
+                <options>
+                    <script-binding/>
+                </options>
+            </control>
+            <control>
+                <group>[Channel2]</group>
+                <key>Qew.touch</key>
+                <status>0x81</status>
+                <midino>0x5F</midino>
                 <options>
                     <script-binding/>
                 </options>

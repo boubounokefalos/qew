@@ -240,15 +240,18 @@ def banner(w=1600, h=480):
         pass
     tx = mx + ms + int(w * 0.035)
     d.text((tx, int(h * 0.44)), "qew", font=f, fill=FG0, anchor="ls")
-    s = ImageFont.truetype(COMFORTAA, int(h * 0.062))
+    s = ImageFont.truetype(COMFORTAA, int(h * 0.055))
     try:
         s.set_variation_by_axes([500])
     except Exception:
         pass
-    d.text((tx + int(h * 0.01), int(h * 0.60)), "the PSP as a USB-MIDI controller for Mixxx",
+    # what it is: both modes, and the apps the controller mode drives
+    d.text((tx + int(h * 0.01), int(h * 0.58)), "a two-deck DJ player on the PSP",
+           font=s, fill=FG4, anchor="ls")
+    d.text((tx + int(h * 0.01), int(h * 0.67)), "and a USB-MIDI controller for Mixxx, openDJ and VirtualDJ",
            font=s, fill=FG4, anchor="ls")
     # the deck colours, a short line each under the tagline
-    y = int(h * 0.68)
+    y = int(h * 0.74)
     lw = int(h * 0.010)
     d.rounded_rectangle([tx + int(h * 0.01), y, tx + int(h * 0.15), y + lw], lw, fill=TEAL)
     d.rounded_rectangle([tx + int(h * 0.18), y, tx + int(h * 0.32), y + lw], lw, fill=CORAL)
@@ -266,7 +269,7 @@ def main():
     d = ImageDraw.Draw(prev)
     f = ImageFont.truetype("/usr/share/fonts/noto/NotoSans-Regular.ttf", 13)
     d.text((190, 112), "Qew", font=f, fill=FG0)
-    d.text((190, 132), "PSP USB-MIDI controller", font=ImageFont.truetype(
+    d.text((190, 132), "DJ player and USB-MIDI controller", font=ImageFont.truetype(
         "/usr/share/fonts/noto/NotoSans-Regular.ttf", 10), fill=FG4)
     prev.convert("RGB").resize((960, 544), Image.LANCZOS).save(os.path.join(ROOT, "docs", "xmb-preview.png"))
     ic.resize((288, 160), Image.LANCZOS).save(os.path.join(ROOT, "docs", "icon0-2x.png"))

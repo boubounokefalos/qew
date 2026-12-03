@@ -7,6 +7,11 @@
  *   CC, deck channel, P_NUDGE                  nudge (pitch bend), absolute: 64 = none, 0 slowest, 127 fastest
  *   CC, deck channel, P_TEMPO_MOVE             lasting tempo change in 1/100 %, relative like P_KNOB
  *   note on, deck channel, P_TEMPO_ZERO        tempo back to 0 %
+ *   note on/off, deck channel, P_TOUCH         hand on / off the record (Vinyl page: L / R held):
+ *                                              on = scratch, off = let it spin back up
+ *   CC, deck channel, P_PLATTER                the record turned, relative like P_KNOB, in
+ *                                              1/P_PLATTER_REV of a turn: scratch while touched,
+ *                                              jog (bend while playing, seek while paused) if not
  *   note on, deck channel, P_KEYLOCK, P_LEADER key lock on/off, sync leader on/off
  *   note on/off, deck channel, P_HOTCUE + n    hotcue n (0..3) down / up (sets it if there is none)
  *   note on, deck channel, P_HOTCUE_CLR + n    delete hotcue n
@@ -83,6 +88,8 @@ enum { K_VOL, K_HIGH, K_MID, K_LOW, K_FILTER, K_GAIN, K_COUNT };
 #define P_NUDGE 0x21
 #define P_LIB_MOVE 0x22
 #define P_TEMPO_MOVE 0x23
+#define P_PLATTER 0x24
+#define P_PLATTER_REV 256 /* ticks in one turn of the record (33 1/3 rpm) */
 #define P_MKNOB 0x28 /* + M_CUEMIX .. M_MAIN */
 enum { M_CUEMIX, M_PHONES, M_MAIN, M_COUNT };
 #define P_FX_KNOB 0x2C   /* + 2 unit + FXK_* */
@@ -125,6 +132,7 @@ enum { FXK_MIX, FXK_META };
 #define P_LIB_PREVIEW 0x5C
 #define P_EJECT 0x5D
 #define P_TEMPO_ZERO 0x5E
+#define P_TOUCH 0x5F
 
 #define P_HC_COLOR 0x60 /* + 4n + 0..2 */
 #define P_HC_POS 0x70   /* + 2n (high), + 2n + 1 (low) */
