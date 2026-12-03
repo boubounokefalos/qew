@@ -78,6 +78,9 @@ on Linux start it with `tools/opendj-qew.sh` (the zip's `openDJ` folder):
 3. In Settings > Controllers, set the PSP's ("USB Device 0x54c") mapping to
    **Qew (openDJ)**. openDJ remembers it.
 
+On the Library page Left / O step back from the songs to the folders, then
+up to openDJ's sources (the rail on the left); Right steps in again.
+
 Missing in openDJ, as it has no such controls yet: hotcue colours and
 position marks on the PSP, and loading a track into the preview deck from
 the Library page (square only starts/stops it).
@@ -101,9 +104,10 @@ list, so press Right.
 
 Differences from Mixxx: the FX page drives each deck's three effect slots
 (FX 1 = deck 1, FX 2 = deck 2); the units' MIX / META knobs and presets do
-nothing; the PSP's tempo readout stays at 0 %; set hotcues show lit but not
-in colour. VirtualDJ's controller licence rules apply (the Home edition only
-allows some controllers).
+nothing; a knob takes 32 clicks end to end instead of 64; the PSP's tempo
+readout stays at 0 %; set hotcues show lit but not in colour. VirtualDJ's
+controller licence rules apply (the Home edition only allows some
+controllers).
 
 ## Controls
 
