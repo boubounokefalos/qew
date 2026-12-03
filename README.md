@@ -18,6 +18,9 @@ knobs, the level, the BPM and tempo, a beat light, and the time left.
 | **Library** | **FX** |
 | ![Qew's Library page: browsing Mixxx's library from the PSP](docs/screenshots/library.png) | ![Qew's FX page: effect units 1 and 2](docs/screenshots/fx.png) |
 
+<p align="center"><b>Vinyl</b> (here in Player mode, mixing on the PSP)<br>
+<img src="docs/screenshots/vinyl.png" alt="Qew's Vinyl page in Player mode: both decks as turning records, scratched with the stick while L or R is held" width="49%"></p>
+
 ## Install
 
 Download `Qew-<version>.zip` from the
